@@ -216,6 +216,28 @@ typedef void (*xnn_pf32_gemm_minmax_ukernel_fn)(
     size_t cn_stride,  //
     const struct xnn_f32_minmax_params* params);
 
+typedef void (*xnn_pf32_qc8w_gemm_minmax_ukernel_fn)(
+    size_t mr,         //
+    size_t nc,         //
+    size_t kc,         //
+    const void* a,     //
+    const void* w,     //
+    float* c,          //
+    size_t cm_stride,  //
+    size_t cn_stride,  //
+    const struct xnn_f32_minmax_params* params);
+
+typedef void (*xnn_pf32_qc4w_gemm_minmax_ukernel_fn)(
+    size_t mr,         //
+    size_t nc,         //
+    size_t kc,         //
+    const void* a,     //
+    const void* w,     //
+    float* c,          //
+    size_t cm_stride,  //
+    size_t cn_stride,  //
+    const struct xnn_f32_qc4w_minmax_params* params);
+
 typedef void (*xnn_pf16_gemm_minmax_ukernel_fn)(
     size_t mr,         //
     size_t nc,         //
@@ -282,6 +304,12 @@ typedef void (*xnn_pf32_igemm_ukernel_fn)(
     const float* zero, const struct xnn_f32_default_params* params);
 
 // IGEMM: Indirect GEMM with Min+Max activation
+
+typedef void (*xnn_bf16_f32_igemm_minmax_ukernel_fn)(
+    size_t mr, size_t nr, size_t kc, size_t ks, const xnn_bfloat16** a,
+    const void* w, float* c, size_t cm_stride, size_t cn_stride,
+    size_t a_offset, const xnn_bfloat16* zero,
+    const struct xnn_f32_minmax_params* params);
 
 typedef void (*xnn_f16_igemm_minmax_ukernel_fn)(
     size_t mr, size_t nr, size_t kc, size_t ks, const xnn_float16** a,
@@ -364,6 +392,12 @@ typedef void (*xnn_f16_dwconv_minmax_ukernel_fn)(
     const xnn_float16* weights, xnn_float16* output, intptr_t input_stride,
     size_t output_increment, size_t input_offset, size_t input_pixel_stride,
     const xnn_float16* zero, const struct xnn_f16_minmax_params* params);
+
+typedef void (*xnn_bf16_f32_dwconv_minmax_ukernel_fn)(
+    size_t channels, size_t output_width, const xnn_bfloat16** input,
+    const void* weights, float* output, intptr_t input_stride,
+    size_t output_increment, size_t input_offset, size_t input_pixel_stride,
+    const xnn_bfloat16* zero, const struct xnn_f32_minmax_params* params);
 
 typedef void (*xnn_f32_dwconv_minmax_ukernel_fn)(
     size_t channels, size_t output_width, const float** input,
@@ -472,6 +506,20 @@ typedef void (*xnn_f32_avgpool_ukernel_fn)(
     const float* zero, const float* multiplier, float* output,
     size_t input_increment, size_t output_increment,
     const struct xnn_f32_scaleminmax_params* params);
+
+typedef void (*xnn_qs8_avgpool_ukernel_fn)(
+    size_t output_pixels, size_t kernel_elements, size_t channels,
+    const int8_t** input, size_t input_offset, size_t input_pixel_stride,
+    const int8_t* zero, const float* multiplier, int8_t* output,
+    size_t input_increment, size_t output_increment,
+    const struct xnn_qs8_avgpool_minmax_params* params);
+
+typedef void (*xnn_qu8_avgpool_ukernel_fn)(
+    size_t output_pixels, size_t kernel_elements, size_t channels,
+    const uint8_t** input, size_t input_offset, size_t input_pixel_stride,
+    const uint8_t* zero, const float* multiplier, uint8_t* output,
+    size_t input_increment, size_t output_increment,
+    const struct xnn_qu8_avgpool_minmax_params* params);
 
 // MAXPOOL: MAX POOLing
 
@@ -978,6 +1026,10 @@ typedef void (*xnn_vbinary_ukernel_fn)(size_t batch, const void* input_x,
                                        const void* input_y, void* output,
                                        const void* params);
 
+typedef void (*xnn_bf16_vbinary_ukernel_fn)(
+    size_t batch, const xnn_bfloat16* input_x, const xnn_bfloat16* input_y,
+    xnn_bfloat16* output, const struct xnn_bf16_default_params* params);
+
 typedef void (*xnn_f16_vbinary_ukernel_fn)(
     size_t batch, const xnn_float16* input_x, const xnn_float16* input_y,
     xnn_float16* output, const struct xnn_f16_default_params* params);
@@ -1301,6 +1353,16 @@ typedef size_t (*xnn_init_f32_scaleminmax_params_fn)(
 
 typedef void (*xnn_update_f32_scaleminmax_params_fn)(
     struct xnn_f32_scaleminmax_params* params, float scale);
+
+typedef size_t (*xnn_init_qs8_avgpool_minmax_params_fn)(
+    struct xnn_qs8_avgpool_minmax_params* params, int32_t init_bias,
+    float scale, int8_t output_zero_point, int8_t output_min,
+    int8_t output_max);
+
+typedef size_t (*xnn_init_qu8_avgpool_minmax_params_fn)(
+    struct xnn_qu8_avgpool_minmax_params* params, int32_t init_bias,
+    float scale, uint8_t output_zero_point, uint8_t output_min,
+    uint8_t output_max);
 
 typedef void (*xnn_init_scale_params_fn)(size_t channels, size_t channels_tile,
                                          size_t stride, const void* scale,

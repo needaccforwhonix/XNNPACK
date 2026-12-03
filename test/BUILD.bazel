@@ -194,6 +194,25 @@ xnnpack_cxx_library(
     ],
     deps = MICROKERNEL_TEST_DEPS + [":vbinary_microkernel_tester"],
 ) for kernel in [
+    "bf16_vadd",
+    "bf16_vaddc",
+    "bf16_vdiv",
+    "bf16_vdivc",
+    "bf16_vmax",
+    "bf16_vmaxc",
+    "bf16_vmin",
+    "bf16_vminc",
+    "bf16_vmul",
+    "bf16_vmulc",
+    "bf16_vprelu",
+    "bf16_vpreluc",
+    "bf16_vrdivc",
+    "bf16_vrpreluc",
+    "bf16_vrsubc",
+    "bf16_vsqrdiff",
+    "bf16_vsqrdiffc",
+    "bf16_vsub",
+    "bf16_vsubc",
     "f16_vadd",
     "f16_vaddc",
     "f16_vdiv",
@@ -296,6 +315,7 @@ xnnpack_cxx_library(
         ":dwconv_microkernel_tester",
     ],
 ) for (kernel, shard_count) in [
+    ("bf16_f32_dwconv_minmax", 1),
     ("f16_dwconv_minmax", 5),
     ("f32_dwconv_minmax", 5),
     ("f32_dwconv", 5),
@@ -330,6 +350,16 @@ xnnpack_unit_test(
     name = "bf16_f32_gemm_minmax_test",
     srcs = [
         "bf16-f32-gemm-minmax.cc",
+    ],
+    deps = MICROKERNEL_TEST_DEPS + [
+        ":gemm_microkernel_tester",
+    ],
+)
+
+xnnpack_unit_test(
+    name = "bf16_f32_igemm_minmax_test",
+    srcs = [
+        "bf16-f32-igemm-minmax.cc",
     ],
     deps = MICROKERNEL_TEST_DEPS + [
         ":gemm_microkernel_tester",
@@ -531,6 +561,26 @@ xnnpack_unit_test(
     name = "pf32_gemm_minmax_test",
     srcs = [
         "pf32-gemm-minmax.cc",
+    ],
+    deps = MICROKERNEL_TEST_DEPS + [
+        ":gemm_microkernel_tester",
+    ],
+)
+
+xnnpack_unit_test(
+    name = "pf32_qc4w_gemm_minmax_test",
+    srcs = [
+        "pf32-qc4w-gemm-minmax.cc",
+    ],
+    deps = MICROKERNEL_TEST_DEPS + [
+        ":gemm_microkernel_tester",
+    ],
+)
+
+xnnpack_unit_test(
+    name = "pf32_qc8w_gemm_minmax_test",
+    srcs = [
+        "pf32-qc8w-gemm-minmax.cc",
     ],
     deps = MICROKERNEL_TEST_DEPS + [
         ":gemm_microkernel_tester",
@@ -977,6 +1027,14 @@ xnnpack_unit_test(
 )
 
 xnnpack_unit_test(
+    name = "x8_pack_lh_test",
+    srcs = [
+        "x8-pack-lh.cc",
+    ],
+    deps = MICROKERNEL_TEST_DEPS,
+)
+
+xnnpack_unit_test(
     name = "x8_packq_test",
     srcs = [
         "x8-packq.cc",
@@ -1114,9 +1172,11 @@ xnnpack_unit_test(
     srcs = ["microkernel-utils.cc"],
     deps = [
         ":replicable_random_device",
+        "//:common",
         "//:math",
         "//:microfnptr_h",
         "//:microkernel_utils",
+        "//src/configs:hardware_config",
     ],
 )
 
@@ -1163,6 +1223,8 @@ xnnpack_unit_test(
     tags = ["no_ynnpack"],
     deps = [
         "//:common",
+        "//:microfnptr_h",
+        "//:microkernel_hdrs",
         "//src/configs:config_hdrs",
         "//src/configs:hardware_config",
         "//src/configs:microkernel_configs",

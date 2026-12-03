@@ -48,6 +48,18 @@
 #include "src/xnnpack/allocator.h"
 #endif  // XNN_ENABLE_KLEIDIAI
 
+#ifndef KLEIDI_PACKBUG
+#define KLEIDI_PACKBUG 1
+#endif
+
+#if XNN_ARCH_ARM64 && (XNN_ENABLE_ARM_SME || XNN_ENABLE_ARM_SME2) && \
+    ((XNN_ENABLE_KLEIDIAI && KLEIDI_PACKBUG) ||                      \
+     (!XNN_ENABLE_KLEIDIAI && XNN_ENABLE_ARM_SME_ACLE))
+#include <arm_neon.h>
+#endif  // XNN_ARCH_ARM64 && (XNN_ENABLE_ARM_SME || XNN_ENABLE_ARM_SME2) &&
+        // ((XNN_ENABLE_KLEIDIAI && KLEIDI_PACKBUG) ||
+        //  (!XNN_ENABLE_KLEIDIAI && XNN_ENABLE_ARM_SME_ACLE))
+
 class unaligned_int32_t {
  public:
   XNN_INLINE unaligned_int32_t(  // NOLINT(google-explicit-constructor)
@@ -817,6 +829,7 @@ void xnn_pack_qd8_qc2w_gemm_goi_w(
   assert(params != nullptr);
 
   const size_t skr = sr * kr;
+  const size_t k4 = round_up_po2(kc, 4);
   const int32_t izp = static_cast<int32_t>(params->input_zero_point);
   do {
     size_t nr_block_start = 0;
@@ -855,31 +868,43 @@ void xnn_pack_qd8_qc2w_gemm_goi_w(
             const size_t k_offset =
                 (nr_block_start + nr_block_offset) * n_stride + kc_idx;
 
-            int8_t kv_0 = 0, kv_1 = 0, kv_2 = 0, kv_3 = 0;
+            uint8_t u2_0 = 0, u2_1 = 0, u2_2 = 0, u2_3 = 0;
 
             if (kc_idx < kc) {
-              kv_0 = (k[k_offset >> 2] >> ((k_offset & 3) * 2)) & 0x3;
+              const int8_t raw_0 =
+                  (k[k_offset >> 2] >> ((k_offset & 3) * 2)) & 0x3;
+              ksum += sign_extend_int2(raw_0);
+              u2_0 = static_cast<uint8_t>(raw_0 ^ 0x2);
+            } else if (kc_idx < k4) {
+              u2_0 = 2;
             }
             if (kc_idx + kr < kc) {
               const size_t offset = k_offset + kr;
-              kv_1 = (k[offset >> 2] >> ((offset & 3) * 2)) & 0x3;
+              const int8_t raw_1 = (k[offset >> 2] >> ((offset & 3) * 2)) & 0x3;
+              ksum += sign_extend_int2(raw_1);
+              u2_1 = static_cast<uint8_t>(raw_1 ^ 0x2);
+            } else if (kc_idx + kr < k4) {
+              u2_1 = 2;
             }
             if (kc_idx + 2 * kr < kc) {
               const size_t offset = k_offset + 2 * kr;
-              kv_2 = (k[offset >> 2] >> ((offset & 3) * 2)) & 0x3;
+              const int8_t raw_2 = (k[offset >> 2] >> ((offset & 3) * 2)) & 0x3;
+              ksum += sign_extend_int2(raw_2);
+              u2_2 = static_cast<uint8_t>(raw_2 ^ 0x2);
+            } else if (kc_idx + 2 * kr < k4) {
+              u2_2 = 2;
             }
             if (kc_idx + 3 * kr < kc) {
               const size_t offset = k_offset + 3 * kr;
-              kv_3 = (k[offset >> 2] >> ((offset & 3) * 2)) & 0x3;
+              const int8_t raw_3 = (k[offset >> 2] >> ((offset & 3) * 2)) & 0x3;
+              ksum += sign_extend_int2(raw_3);
+              u2_3 = static_cast<uint8_t>(raw_3 ^ 0x2);
+            } else if (kc_idx + 3 * kr < k4) {
+              u2_3 = 2;
             }
-            const int8_t kv = (kv_0 | (kv_1 << 2) | (kv_2 << 4) | (kv_3 << 6));
-            kv_0 = sign_extend_int2(kv_0);
-            kv_1 = sign_extend_int2(kv_1);
-            kv_2 = sign_extend_int2(kv_2);
-            kv_3 = sign_extend_int2(kv_3);
 
-            ksum += kv_0 + kv_1 + kv_2 + kv_3;
-            static_cast<int8_t*>(packed_weights)[kr_block_offset] = kv ^ 0xAA;
+            static_cast<uint8_t*>(packed_weights)[kr_block_offset] =
+                u2_0 | (u2_1 << 2) | (u2_2 << 4) | (u2_3 << 6);
           }
 
           packed_b[nr_block_offset] = packed_b[nr_block_offset] - ksum * izp;
@@ -917,6 +942,7 @@ void xnn_pack_qd8_qc2w_gemm_gio_w(
 
   // row sums, weights, zero points, extra data
   const size_t skr = sr * kr;
+  const size_t k4 = round_up_po2(kc, 4);
   const int32_t izp = static_cast<int32_t>(params->input_zero_point);
   do {
     size_t nr_block_start = 0;
@@ -955,36 +981,51 @@ void xnn_pack_qd8_qc2w_gemm_gio_w(
                  (skr - 1));
             const size_t oc = nr_block_start + nr_block_offset;
 
-            int8_t kv_0 = 0, kv_1 = 0, kv_2 = 0, kv_3 = 0;
+            uint8_t u2_0 = 0, u2_1 = 0, u2_2 = 0, u2_3 = 0;
 
             if (kc_idx < kc) {
               const size_t k_element_offset = kc_idx * k_stride + oc;
               const int crumb_shift = (k_element_offset & 3) * 2;
-              kv_0 = (k[k_element_offset >> 2] >> crumb_shift) & 0x3;
+              const int8_t raw_0 =
+                  (k[k_element_offset >> 2] >> crumb_shift) & 0x3;
+              ksum += sign_extend_int2(raw_0);
+              u2_0 = static_cast<uint8_t>(raw_0 ^ 0x2);
+            } else if (kc_idx < k4) {
+              u2_0 = 2;
             }
             if (kc_idx + kr < kc) {
               const size_t k_element_offset = (kc_idx + kr) * k_stride + oc;
               const int crumb_shift = (k_element_offset & 3) * 2;
-              kv_1 = (k[k_element_offset >> 2] >> crumb_shift) & 0x3;
+              const int8_t raw_1 =
+                  (k[k_element_offset >> 2] >> crumb_shift) & 0x3;
+              ksum += sign_extend_int2(raw_1);
+              u2_1 = static_cast<uint8_t>(raw_1 ^ 0x2);
+            } else if (kc_idx + kr < k4) {
+              u2_1 = 2;
             }
             if (kc_idx + 2 * kr < kc) {
               const size_t k_element_offset = (kc_idx + 2 * kr) * k_stride + oc;
               const int crumb_shift = (k_element_offset & 3) * 2;
-              kv_2 = (k[k_element_offset >> 2] >> crumb_shift) & 0x3;
+              const int8_t raw_2 =
+                  (k[k_element_offset >> 2] >> crumb_shift) & 0x3;
+              ksum += sign_extend_int2(raw_2);
+              u2_2 = static_cast<uint8_t>(raw_2 ^ 0x2);
+            } else if (kc_idx + 2 * kr < k4) {
+              u2_2 = 2;
             }
             if (kc_idx + 3 * kr < kc) {
               const size_t k_element_offset = (kc_idx + 3 * kr) * k_stride + oc;
               const int crumb_shift = (k_element_offset & 3) * 2;
-              kv_3 = (k[k_element_offset >> 2] >> crumb_shift) & 0x3;
+              const int8_t raw_3 =
+                  (k[k_element_offset >> 2] >> crumb_shift) & 0x3;
+              ksum += sign_extend_int2(raw_3);
+              u2_3 = static_cast<uint8_t>(raw_3 ^ 0x2);
+            } else if (kc_idx + 3 * kr < k4) {
+              u2_3 = 2;
             }
-            const int8_t kv = (kv_0 | (kv_1 << 2) | (kv_2 << 4) | (kv_3 << 6));
-            kv_0 = sign_extend_int2(kv_0);
-            kv_1 = sign_extend_int2(kv_1);
-            kv_2 = sign_extend_int2(kv_2);
-            kv_3 = sign_extend_int2(kv_3);
 
-            ksum += kv_0 + kv_1 + kv_2 + kv_3;
-            static_cast<int8_t*>(packed_weights)[kr_block_offset] = kv ^ 0xAA;
+            static_cast<uint8_t*>(packed_weights)[kr_block_offset] =
+                u2_0 | (u2_1 << 2) | (u2_2 << 4) | (u2_3 << 6);
           }
 
           packed_b[nr_block_offset] = packed_b[nr_block_offset] - ksum * izp;
@@ -2554,6 +2595,243 @@ void xnn_pack_qu8_weights_and_biases(
       extra_data1_element_size, packed_weights_ptr, extra_bytes, params);
 }
 
+#if XNN_ARCH_ARM64 && (XNN_ENABLE_ARM_SME || XNN_ENABLE_ARM_SME2) && \
+    ((XNN_ENABLE_KLEIDIAI && KLEIDI_PACKBUG) ||                      \
+     (!XNN_ENABLE_KLEIDIAI && XNN_ENABLE_ARM_SME_ACLE))
+static void xnn_pack_rhs_nxk_qsi4cxp8vsx4sf32bi32_qsx4cx_f32_i32(
+    size_t n, size_t k, size_t nr, size_t rhs_stride_row, size_t packed_stride,
+    const uint8_t* rhs_ptr, const int32_t* bias_ptr, const float* scale_ptr,
+    uint8_t* packed_ptr, int32_t k_sum_scale, float scale_multiplier,
+    int32_t rhs_zero_point) {
+  assert(rhs_ptr != nullptr);
+  assert(packed_ptr != nullptr);
+  assert(bias_ptr != nullptr);
+  assert(scale_ptr != nullptr);
+
+  enum {
+    BIAS_ELEM_BYTES = sizeof(int32_t),
+    SCALE_ELEM_BYTES = sizeof(float),
+    NR_TILE = 4,
+    K_MULTIPLE = 32,
+    MAX_NR = 128,
+  };
+
+  assert(nr > 0);
+  assert(nr <= MAX_NR);
+  assert(rhs_zero_point == 0 || rhs_zero_point == 8);
+
+  if (n == 0 || k == 0) {
+    return;
+  }
+
+  const size_t rounded_k = round_up_po2(k, K_MULTIPLE);
+
+  for (size_t n_base = 0; n_base < n; n_base += nr) {
+    const size_t block_width = std::min(n - n_base, nr);
+    int32_t sums[MAX_NR];
+    for (size_t group = 0; group < block_width; ++group) {
+      sums[group] = 0;
+    }
+
+    uint8_t* payload = packed_ptr + nr * BIAS_ELEM_BYTES;
+    const size_t slice_stride = nr * 2;
+
+    for (size_t k_base = 0; k_base < rounded_k; k_base += 32) {
+      uint8_t* group_out = payload + k_base * nr / 2;
+      size_t group = 0;
+
+      for (; group + NR_TILE <= block_width; group += NR_TILE) {
+        uint8x16_t src[4];
+        for (size_t row_idx = 0; row_idx < NR_TILE; ++row_idx) {
+          const uint8_t* row =
+              rhs_ptr + (n_base + group + row_idx) * rhs_stride_row;
+          if (k_base + 32 <= k) {
+            const uint8x16_t input = vld1q_u8(row + k_base / 2);
+            const uint8x16_t sign_bits = vdupq_n_u8(0x88);
+            const uint8x16_t signed_src =
+                rhs_zero_point == 0 ? veorq_u8(input, sign_bits) : input;
+            const uint8x16_t low = vandq_u8(signed_src, vdupq_n_u8(0x0F));
+            const uint8x16_t high = vshrq_n_u8(signed_src, 4);
+            sums[group + row_idx] +=
+                static_cast<int32_t>(vaddlvq_u8(vaddq_u8(low, high))) - 32 * 8;
+            src[row_idx] =
+                rhs_zero_point == 0 ? input : veorq_u8(input, sign_bits);
+          } else {
+            uint8x8_t src_half[2];
+            for (size_t half = 0; half < 2; ++half) {
+              uint64_t packed_src = 0;
+              const size_t half_k_base = k_base + half * 16;
+              for (size_t pair_idx = 0; pair_idx < 8; ++pair_idx) {
+                const size_t k_idx = half_k_base + pair_idx * 2;
+                uint8_t low = static_cast<uint8_t>(rhs_zero_point);
+                uint8_t high = static_cast<uint8_t>(rhs_zero_point);
+                if (k_idx < k) {
+                  const uint8_t input = row[k_idx / 2];
+                  low = input & 0x0F;
+                  sums[group + row_idx] +=
+                      rhs_zero_point == 0 ? static_cast<int32_t>(low ^ 0x08) - 8
+                                          : static_cast<int32_t>(low) - 8;
+                  if (k_idx + 1 < k) {
+                    high = input >> 4;
+                    sums[group + row_idx] +=
+                        rhs_zero_point == 0
+                            ? static_cast<int32_t>(high ^ 0x08) - 8
+                            : static_cast<int32_t>(high) - 8;
+                  }
+                }
+                uint8_t output = low | static_cast<uint8_t>(high << 4);
+                if (rhs_zero_point != 0) {
+                  output ^= 0x88;
+                }
+                packed_src |= static_cast<uint64_t>(output) << (pair_idx * 8);
+              }
+              src_half[half] = vcreate_u8(packed_src);
+            }
+            src[row_idx] = vcombine_u8(src_half[0], src_half[1]);
+          }
+        }
+
+        uint8_t* dst = group_out + group * 2;
+        const uint16x8_t src0_u16 = vreinterpretq_u16_u8(src[0]);
+        const uint16x8_t src1_u16 = vreinterpretq_u16_u8(src[1]);
+        const uint16x8_t src2_u16 = vreinterpretq_u16_u8(src[2]);
+        const uint16x8_t src3_u16 = vreinterpretq_u16_u8(src[3]);
+
+        const uint32x4_t src01_lo =
+            vreinterpretq_u32_u16(vzip1q_u16(src0_u16, src1_u16));
+        const uint32x4_t src23_lo =
+            vreinterpretq_u32_u16(vzip1q_u16(src2_u16, src3_u16));
+        const uint32x4_t src01_hi =
+            vreinterpretq_u32_u16(vzip2q_u16(src0_u16, src1_u16));
+        const uint32x4_t src23_hi =
+            vreinterpretq_u32_u16(vzip2q_u16(src2_u16, src3_u16));
+
+        const uint8x16_t str01 =
+            vreinterpretq_u8_u32(vzip1q_u32(src01_lo, src23_lo));
+        const uint8x16_t str23 =
+            vreinterpretq_u8_u32(vzip2q_u32(src01_lo, src23_lo));
+        const uint8x16_t str45 =
+            vreinterpretq_u8_u32(vzip1q_u32(src01_hi, src23_hi));
+        const uint8x16_t str67 =
+            vreinterpretq_u8_u32(vzip2q_u32(src01_hi, src23_hi));
+
+        vst1_u8(dst, vget_low_u8(str01));
+        vst1_u8(dst + slice_stride, vget_high_u8(str01));
+        vst1_u8(dst + slice_stride * 2, vget_low_u8(str23));
+        vst1_u8(dst + slice_stride * 3, vget_high_u8(str23));
+        vst1_u8(dst + slice_stride * 4, vget_low_u8(str45));
+        vst1_u8(dst + slice_stride * 5, vget_high_u8(str45));
+        vst1_u8(dst + slice_stride * 6, vget_low_u8(str67));
+        vst1_u8(dst + slice_stride * 7, vget_high_u8(str67));
+      }
+
+      for (; group < block_width; ++group) {
+        const uint8_t* row = rhs_ptr + (n_base + group) * rhs_stride_row;
+        uint8x16_t src;
+        if (k_base + 32 <= k) {
+          const uint8x16_t input = vld1q_u8(row + k_base / 2);
+          const uint8x16_t sign_bits = vdupq_n_u8(0x88);
+          const uint8x16_t signed_src =
+              rhs_zero_point == 0 ? veorq_u8(input, sign_bits) : input;
+          const uint8x16_t low = vandq_u8(signed_src, vdupq_n_u8(0x0F));
+          const uint8x16_t high = vshrq_n_u8(signed_src, 4);
+          sums[group] +=
+              static_cast<int32_t>(vaddlvq_u8(vaddq_u8(low, high))) - 32 * 8;
+          src = rhs_zero_point == 0 ? input : veorq_u8(input, sign_bits);
+        } else {
+          uint8x8_t src_half[2];
+          for (size_t half = 0; half < 2; ++half) {
+            uint64_t packed_src = 0;
+            const size_t half_k_base = k_base + half * 16;
+            for (size_t pair_idx = 0; pair_idx < 8; ++pair_idx) {
+              const size_t k_idx = half_k_base + pair_idx * 2;
+              uint8_t low = static_cast<uint8_t>(rhs_zero_point);
+              uint8_t high = static_cast<uint8_t>(rhs_zero_point);
+              if (k_idx < k) {
+                const uint8_t input = row[k_idx / 2];
+                low = input & 0x0F;
+                sums[group] += rhs_zero_point == 0
+                                   ? static_cast<int32_t>(low ^ 0x08) - 8
+                                   : static_cast<int32_t>(low) - 8;
+                if (k_idx + 1 < k) {
+                  high = input >> 4;
+                  sums[group] += rhs_zero_point == 0
+                                     ? static_cast<int32_t>(high ^ 0x08) - 8
+                                     : static_cast<int32_t>(high) - 8;
+                }
+              }
+              uint8_t output = low | static_cast<uint8_t>(high << 4);
+              if (rhs_zero_point != 0) {
+                output ^= 0x88;
+              }
+              packed_src |= static_cast<uint64_t>(output) << (pair_idx * 8);
+            }
+            src_half[half] = vcreate_u8(packed_src);
+          }
+          src = vcombine_u8(src_half[0], src_half[1]);
+        }
+        const uint64x2_t src_u64 = vreinterpretq_u64_u8(src);
+        const uint64_t packed_src_lo = vgetq_lane_u64(src_u64, 0);
+        const uint64_t packed_src_hi = vgetq_lane_u64(src_u64, 1);
+        uint8_t* dst = group_out + group * 2;
+
+        for (size_t slice = 0; slice < 8; ++slice) {
+          const uint64_t packed_src = slice < 4 ? packed_src_lo : packed_src_hi;
+          const uint16_t pair =
+              static_cast<uint16_t>(packed_src >> ((slice % 4) * 16));
+          uint8_t* slice_out = dst + slice * slice_stride;
+          slice_out[0] = static_cast<uint8_t>(pair);
+          slice_out[1] = static_cast<uint8_t>(pair >> 8);
+        }
+      }
+    }
+
+    uint8_t* scale_out = payload + rounded_k * nr / 2;
+    size_t group = 0;
+    for (; group + NR_TILE <= block_width; group += NR_TILE) {
+      const int32x4_t input_bias = vld1q_s32(bias_ptr + n_base + group);
+      const int32x4_t rhs_sums = vld1q_s32(sums + group);
+      const int32x4_t packed_bias =
+          vmlaq_n_s32(input_bias, rhs_sums, k_sum_scale);
+      vst1q_u8(packed_ptr + group * BIAS_ELEM_BYTES,
+               vreinterpretq_u8_s32(packed_bias));
+
+      const float32x4_t input_scale = vld1q_f32(scale_ptr + n_base + group);
+      const float32x4_t packed_scale =
+          vmulq_n_f32(input_scale, scale_multiplier);
+      vst1q_u8(scale_out + group * SCALE_ELEM_BYTES,
+               vreinterpretq_u8_f32(packed_scale));
+    }
+
+    for (; group < block_width; ++group) {
+      const int32_t packed_bias =
+          static_cast<int32_t>(static_cast<uint32_t>(bias_ptr[n_base + group]) +
+                               static_cast<uint32_t>(k_sum_scale) *
+                                   static_cast<uint32_t>(sums[group]));
+      unaligned_store_s32(packed_ptr + group * BIAS_ELEM_BYTES, packed_bias);
+      unaligned_store_f32(scale_out + group * SCALE_ELEM_BYTES,
+                          scale_ptr[n_base + group] * scale_multiplier);
+    }
+
+    for (; group < nr; ++group) {
+      unaligned_store_s32(packed_ptr + group * BIAS_ELEM_BYTES, 0);
+      unaligned_store_f32(scale_out + group * SCALE_ELEM_BYTES, 0.0F);
+      for (size_t k_base = 0; k_base < rounded_k; k_base += 32) {
+        uint8_t* group_out = payload + k_base * nr / 2;
+        uint8_t* dst = group_out + group * 2;
+        for (size_t slice = 0; slice < 8; ++slice) {
+          uint8_t* slice_out = dst + slice * slice_stride;
+          slice_out[0] = 0;
+          slice_out[1] = 0;
+        }
+      }
+    }
+
+    packed_ptr += packed_stride;
+  }
+}
+#endif  // XNN_ARCH_ARM64 && ...
+
 #if XNN_ENABLE_KLEIDIAI
 size_t xnn_packed_stride_kai_qs4_weights_and_biases_sme(
     const struct xnn_gemm_config* gemm_config, size_t k, size_t unused_k_stride,
@@ -2741,276 +3019,7 @@ void xnn_pack_kai_qs2_weights_and_biases_sme2(
 
 #endif  // XNN_ENABLE_ARM_SME2 && XNN_ENABLE_KLEIDIAI
 
-#if XNN_ENABLE_ARM_SME2
-// TODO(b/558830577): Workaround for KleidiAI SVE2 compilation issue on
-// Apple Silicon. KleidiAI's
-// kai_rhs_pack_nxk_qsi4cxp8vsx4sf32bi32_qsx4cx_f32_i32_sme is compiled with
-// +sve2, generating movprfx/eor instructions in non-streaming mode, which
-// causes SIGILL (Illegal instruction: 4) on Apple Silicon (M4/M5).
-// This workaround implements the packing directly in XNNPACK using NEON.
-// TODO(b/558830577): Disable this workaround (set KLEIDI_PACKBUG to 0) when
-// fixed.
-#ifndef KLEIDI_PACKBUG
-#define KLEIDI_PACKBUG 1
-#endif
-
-#if XNN_ARCH_ARM64 && KLEIDI_PACKBUG
-#include <arm_neon.h>
-
-static void xnn_kai_run_rhs_pack_nxk_qsi4cxp8vsx4sf32bi32_qsx4cx_f32_i32_sme(
-    size_t nr, const struct kai_matmul_pack_rhs_uker_config* config,
-    const struct kai_matmul_pack_rhs_uker_args* args,
-    const int32_t rhs_zero_point) {
-  assert(args->flags == 0);
-  assert(args->operand.rhs.ptr != nullptr);
-  assert(args->operand.rhs_packed.ptr != nullptr);
-  assert(args->operand.bias_n.ptr != nullptr);
-  assert(args->operand.k_sum_scale_global.ptr != nullptr);
-  assert(args->operand.scale_n.ptr != nullptr);
-  assert(args->operand.scale_global.ptr != nullptr);
-
-  enum {
-    BIAS_ELEM_BYTES = sizeof(int32_t),
-    SCALE_ELEM_BYTES = sizeof(float),
-    NR_VSCALE = 8,
-    NR_TILE = 4,
-    K_MULTIPLE = 32,
-    MAX_NR = NR_VSCALE * KAI_VSCALE_MAX,
-  };
-
-  if (nr == 0) {
-    const struct kai_matmul_pack_rhs_uker_api pack_api =
-        kai_matmul_pack_rhs_nxk_qsi4cxp8vsx4sf32bi32_qsi4cx_f32_i32_sme();
-    nr = pack_api.get_step(config).n;
-    if (nr == 0) {
-      nr = NR_VSCALE;
-    }
-  }
-  assert(nr > 0);
-  assert(nr <= MAX_NR);
-
-  const size_t n = args->shape.n;
-  const size_t k = args->shape.k;
-  const size_t rhs_stride_row = args->operand.rhs.stride.n;
-  const int32_t k_sum_scale =
-      *static_cast<const int32_t*>(args->operand.k_sum_scale_global.ptr);
-  const float scale_multiplier =
-      *static_cast<const float*>(args->operand.scale_global.ptr);
-  assert(rhs_zero_point == 0 || rhs_zero_point == 8);
-
-  if (n == 0 || k == 0) {
-    return;
-  }
-
-  const size_t rounded_k = kai_roundup(k, K_MULTIPLE);
-  const size_t packed_stride = args->operand.rhs_packed.stride.n;
-  const uint8_t* rhs_ptr = static_cast<const uint8_t*>(args->operand.rhs.ptr);
-  const int32_t* bias_ptr =
-      static_cast<const int32_t*>(args->operand.bias_n.ptr);
-  const float* scale_ptr = static_cast<const float*>(args->operand.scale_n.ptr);
-  uint8_t* packed_ptr = static_cast<uint8_t*>(args->operand.rhs_packed.ptr);
-
-  for (size_t n_base = 0; n_base < n; n_base += nr) {
-    const size_t block_width = std::min(n - n_base, nr);
-    int32_t sums[MAX_NR];
-    for (size_t group = 0; group < block_width; ++group) {
-      sums[group] = 0;
-    }
-
-    uint8_t* payload = packed_ptr + nr * BIAS_ELEM_BYTES;
-    const size_t slice_stride = nr * 2;
-
-    for (size_t k_base = 0; k_base < rounded_k; k_base += 32) {
-      uint8_t* group_out = payload + k_base * nr / 2;
-      size_t group = 0;
-
-      for (; group + NR_TILE <= block_width; group += NR_TILE) {
-        uint8x16_t src[4];
-        for (size_t row_idx = 0; row_idx < NR_TILE; ++row_idx) {
-          const uint8_t* row =
-              rhs_ptr + (n_base + group + row_idx) * rhs_stride_row;
-          if (k_base + 32 <= k) {
-            const uint8x16_t input = vld1q_u8(row + k_base / 2);
-            const uint8x16_t sign_bits = vdupq_n_u8(0x88);
-            const uint8x16_t signed_src =
-                rhs_zero_point == 0 ? veorq_u8(input, sign_bits) : input;
-            const uint8x16_t low = vandq_u8(signed_src, vdupq_n_u8(0x0F));
-            const uint8x16_t high = vshrq_n_u8(signed_src, 4);
-            sums[group + row_idx] +=
-                static_cast<int32_t>(vaddlvq_u8(vaddq_u8(low, high))) - 32 * 8;
-            src[row_idx] =
-                rhs_zero_point == 0 ? input : veorq_u8(input, sign_bits);
-          } else {
-            uint8x8_t src_half[2];
-            for (size_t half = 0; half < 2; ++half) {
-              uint64_t packed_src = 0;
-              const size_t half_k_base = k_base + half * 16;
-              for (size_t pair_idx = 0; pair_idx < 8; ++pair_idx) {
-                const size_t k_idx = half_k_base + pair_idx * 2;
-                uint8_t low = static_cast<uint8_t>(rhs_zero_point);
-                uint8_t high = static_cast<uint8_t>(rhs_zero_point);
-                if (k_idx < k) {
-                  const uint8_t input = row[k_idx / 2];
-                  low = input & 0x0F;
-                  sums[group + row_idx] +=
-                      rhs_zero_point == 0 ? static_cast<int32_t>(low ^ 0x08) - 8
-                                          : static_cast<int32_t>(low) - 8;
-                  if (k_idx + 1 < k) {
-                    high = input >> 4;
-                    sums[group + row_idx] +=
-                        rhs_zero_point == 0
-                            ? static_cast<int32_t>(high ^ 0x08) - 8
-                            : static_cast<int32_t>(high) - 8;
-                  }
-                }
-                uint8_t output = low | static_cast<uint8_t>(high << 4);
-                if (rhs_zero_point != 0) {
-                  output ^= 0x88;
-                }
-                packed_src |= static_cast<uint64_t>(output) << (pair_idx * 8);
-              }
-              src_half[half] = vcreate_u8(packed_src);
-            }
-            src[row_idx] = vcombine_u8(src_half[0], src_half[1]);
-          }
-        }
-
-        uint8_t* dst = group_out + group * 2;
-        const uint16x8_t src0_u16 = vreinterpretq_u16_u8(src[0]);
-        const uint16x8_t src1_u16 = vreinterpretq_u16_u8(src[1]);
-        const uint16x8_t src2_u16 = vreinterpretq_u16_u8(src[2]);
-        const uint16x8_t src3_u16 = vreinterpretq_u16_u8(src[3]);
-
-        const uint32x4_t src01_lo =
-            vreinterpretq_u32_u16(vzip1q_u16(src0_u16, src1_u16));
-        const uint32x4_t src23_lo =
-            vreinterpretq_u32_u16(vzip1q_u16(src2_u16, src3_u16));
-        const uint32x4_t src01_hi =
-            vreinterpretq_u32_u16(vzip2q_u16(src0_u16, src1_u16));
-        const uint32x4_t src23_hi =
-            vreinterpretq_u32_u16(vzip2q_u16(src2_u16, src3_u16));
-
-        const uint8x16_t str01 =
-            vreinterpretq_u8_u32(vzip1q_u32(src01_lo, src23_lo));
-        const uint8x16_t str23 =
-            vreinterpretq_u8_u32(vzip2q_u32(src01_lo, src23_lo));
-        const uint8x16_t str45 =
-            vreinterpretq_u8_u32(vzip1q_u32(src01_hi, src23_hi));
-        const uint8x16_t str67 =
-            vreinterpretq_u8_u32(vzip2q_u32(src01_hi, src23_hi));
-
-        vst1_u8(dst, vget_low_u8(str01));
-        vst1_u8(dst + slice_stride, vget_high_u8(str01));
-        vst1_u8(dst + slice_stride * 2, vget_low_u8(str23));
-        vst1_u8(dst + slice_stride * 3, vget_high_u8(str23));
-        vst1_u8(dst + slice_stride * 4, vget_low_u8(str45));
-        vst1_u8(dst + slice_stride * 5, vget_high_u8(str45));
-        vst1_u8(dst + slice_stride * 6, vget_low_u8(str67));
-        vst1_u8(dst + slice_stride * 7, vget_high_u8(str67));
-      }
-
-      for (; group < block_width; ++group) {
-        const uint8_t* row = rhs_ptr + (n_base + group) * rhs_stride_row;
-        uint8x16_t src;
-        if (k_base + 32 <= k) {
-          const uint8x16_t input = vld1q_u8(row + k_base / 2);
-          const uint8x16_t sign_bits = vdupq_n_u8(0x88);
-          const uint8x16_t signed_src =
-              rhs_zero_point == 0 ? veorq_u8(input, sign_bits) : input;
-          const uint8x16_t low = vandq_u8(signed_src, vdupq_n_u8(0x0F));
-          const uint8x16_t high = vshrq_n_u8(signed_src, 4);
-          sums[group] +=
-              static_cast<int32_t>(vaddlvq_u8(vaddq_u8(low, high))) - 32 * 8;
-          src = rhs_zero_point == 0 ? input : veorq_u8(input, sign_bits);
-        } else {
-          uint8x8_t src_half[2];
-          for (size_t half = 0; half < 2; ++half) {
-            uint64_t packed_src = 0;
-            const size_t half_k_base = k_base + half * 16;
-            for (size_t pair_idx = 0; pair_idx < 8; ++pair_idx) {
-              const size_t k_idx = half_k_base + pair_idx * 2;
-              uint8_t low = static_cast<uint8_t>(rhs_zero_point);
-              uint8_t high = static_cast<uint8_t>(rhs_zero_point);
-              if (k_idx < k) {
-                const uint8_t input = row[k_idx / 2];
-                low = input & 0x0F;
-                sums[group] += rhs_zero_point == 0
-                                   ? static_cast<int32_t>(low ^ 0x08) - 8
-                                   : static_cast<int32_t>(low) - 8;
-                if (k_idx + 1 < k) {
-                  high = input >> 4;
-                  sums[group] += rhs_zero_point == 0
-                                     ? static_cast<int32_t>(high ^ 0x08) - 8
-                                     : static_cast<int32_t>(high) - 8;
-                }
-              }
-              uint8_t output = low | static_cast<uint8_t>(high << 4);
-              if (rhs_zero_point != 0) {
-                output ^= 0x88;
-              }
-              packed_src |= static_cast<uint64_t>(output) << (pair_idx * 8);
-            }
-            src_half[half] = vcreate_u8(packed_src);
-          }
-          src = vcombine_u8(src_half[0], src_half[1]);
-        }
-        const uint64x2_t src_u64 = vreinterpretq_u64_u8(src);
-        const uint64_t packed_src_lo = vgetq_lane_u64(src_u64, 0);
-        const uint64_t packed_src_hi = vgetq_lane_u64(src_u64, 1);
-        uint8_t* dst = group_out + group * 2;
-
-        for (size_t slice = 0; slice < 8; ++slice) {
-          const uint64_t packed_src = slice < 4 ? packed_src_lo : packed_src_hi;
-          const uint16_t pair =
-              static_cast<uint16_t>(packed_src >> ((slice % 4) * 16));
-          uint8_t* slice_out = dst + slice * slice_stride;
-          slice_out[0] = static_cast<uint8_t>(pair);
-          slice_out[1] = static_cast<uint8_t>(pair >> 8);
-        }
-      }
-    }
-
-    uint8_t* scale_out = payload + rounded_k * nr / 2;
-    size_t group = 0;
-    for (; group + NR_TILE <= block_width; group += NR_TILE) {
-      const int32x4_t input_bias = vld1q_s32(bias_ptr + n_base + group);
-      const int32x4_t rhs_sums = vld1q_s32(sums + group);
-      const int32x4_t packed_bias =
-          vmlaq_n_s32(input_bias, rhs_sums, k_sum_scale);
-      vst1q_s32(
-          reinterpret_cast<int32_t*>(packed_ptr + group * BIAS_ELEM_BYTES),
-          packed_bias);
-
-      const float32x4_t input_scale = vld1q_f32(scale_ptr + n_base + group);
-      vst1q_f32(reinterpret_cast<float*>(scale_out + group * SCALE_ELEM_BYTES),
-                vmulq_n_f32(input_scale, scale_multiplier));
-    }
-
-    for (; group < block_width; ++group) {
-      reinterpret_cast<int32_t*>(packed_ptr)[group] =
-          bias_ptr[n_base + group] + k_sum_scale * sums[group];
-      reinterpret_cast<float*>(scale_out)[group] =
-          scale_ptr[n_base + group] * scale_multiplier;
-    }
-
-    for (; group < nr; ++group) {
-      reinterpret_cast<int32_t*>(packed_ptr)[group] = 0;
-      reinterpret_cast<float*>(scale_out)[group] = 0.0F;
-      for (size_t k_base = 0; k_base < rounded_k; k_base += 32) {
-        uint8_t* group_out = payload + k_base * nr / 2;
-        uint8_t* dst = group_out + group * 2;
-        for (size_t slice = 0; slice < 8; ++slice) {
-          uint8_t* slice_out = dst + slice * slice_stride;
-          slice_out[0] = 0;
-          slice_out[1] = 0;
-        }
-      }
-    }
-
-    packed_ptr += packed_stride;
-  }
-}
-#endif  // XNN_ARCH_ARM64 && KLEIDI_PACKBUG
+#if XNN_ENABLE_ARM_SME || XNN_ENABLE_ARM_SME2
 size_t xnn_packed_stride_kai_qs8_qc4w_weights_and_biases_sme2(
     const struct xnn_gemm_config* gemm_config, size_t k,
     size_t unused_block_size, size_t unused_k_stride, size_t extra_bytes) {
@@ -3115,14 +3124,19 @@ void xnn_pack_kai_qs8_qc4w_weights_and_biases_sme2(
     args.operand.scale_n.ptr = group_extra_data0;
     args.operand.scale_global.ptr = &scale_multiplier;
 #if XNN_ARCH_ARM64 && KLEIDI_PACKBUG
-    xnn_kai_run_rhs_pack_nxk_qsi4cxp8vsx4sf32bi32_qsx4cx_f32_i32_sme(
-        nr, &config, &args, xnn_params->kernel_zero_point);
+    xnn_pack_rhs_nxk_qsi4cxp8vsx4sf32bi32_qsx4cx_f32_i32(
+        output_channels, input_channels, nr != 0 ? nr : 8, rhs_stride_row,
+        packed_stride.n, group_rhs,
+        static_cast<const int32_t*>(group_accumulator_init),
+        static_cast<const float*>(group_extra_data0),
+        static_cast<uint8_t*>(packed_weights_ptr) + group * packed_group_size,
+        k_sum_scale, scale_multiplier, xnn_params->kernel_zero_point);
 #else
     api.run(&config, &args);
 #endif
   }
 }
-#endif  // XNN_ENABLE_ARM_SME2
+#endif  // XNN_ENABLE_ARM_SME || XNN_ENABLE_ARM_SME2
 
 size_t xnn_packed_stride_kai_qs8_qc8w_weights_and_biases_sme(
     const struct xnn_gemm_config* gemm_config, size_t k,
@@ -4154,6 +4168,56 @@ void xnn_pack_f16_conv_goki_w(size_t g, size_t nc, size_t ks, size_t kc,
   } while (--g != 0);
 }
 
+void xnn_pack_bf16_f32_conv_goki_w(size_t g, size_t nc, size_t ks, size_t kc,
+                                   size_t nr, size_t kr, size_t sr,
+                                   const uint16_t* k, const float* b,
+                                   const void* scale, void* packed_weights,
+                                   size_t extra_bytes, const void* params) {
+  assert(g != 0);
+  assert(nr >= sr);
+  assert(k != nullptr);
+  assert(packed_weights != nullptr);
+
+  const size_t skr = sr * kr;
+  do {
+    for (size_t nr_block_start = 0; nr_block_start < nc; nr_block_start += nr) {
+      const size_t nr_block_size = min(nc - nr_block_start, nr);
+      copy_bias(b, nr_block_start, nr_block_size, (float*)packed_weights);
+      uint16_t* packed_k =
+          (uint16_t*)((uintptr_t)packed_weights + nr * sizeof(float));
+
+      for (size_t ki = 0; ki < ks; ki++) {
+        for (size_t kr_block_start = 0; kr_block_start < round_up_po2(kc, skr);
+             kr_block_start += kr) {
+          for (size_t nr_block_offset = 0; nr_block_offset < nr_block_size;
+               nr_block_offset++) {
+            const size_t kc_begin =
+                round_down_po2(kr_block_start, skr) +
+                ((kr_block_start + nr_block_offset * kr) & (skr - 1));
+            const size_t kc_end = std::min(kc, kc_begin + kr);
+            uint16_t* end = packed_k + kr;
+            if (kc_begin < kc_end) {
+              std::copy_n(
+                  &k[((nr_block_start + nr_block_offset) * ks + ki) * kc +
+                     kc_begin],
+                  kc_end - kc_begin, packed_k);
+              packed_k += kc_end - kc_begin;
+            }
+            std::fill(packed_k, end, UINT16_C(0));
+            packed_k = end;
+          }
+          packed_k += (nr - nr_block_size) * kr;
+        }
+      }
+      packed_weights = (void*)((uintptr_t)packed_k + extra_bytes);
+    }
+    k += ks * kc * nc;
+    if XNN_UNPREDICTABLE (b != nullptr) {
+      b += nc;
+    }
+  } while (--g != 0);
+}
+
 void xnn_pack_f32_to_f16_conv_goki_w(size_t g, size_t nc, size_t ks, size_t kc,
                                      size_t nr, size_t kr, size_t sr,
                                      const float* k, const float* b,
@@ -4442,6 +4506,44 @@ void xnn_pack_f16_conv_kgo_w(size_t g, size_t nc, size_t ks, size_t nr,
         }
       }
       packed_weights = (uint16_t*)((uintptr_t)packed_weights + extra_bytes);
+    }
+    k += nc;
+    if XNN_UNPREDICTABLE (b != nullptr) {
+      b += nc;
+    }
+  }
+}
+
+void xnn_pack_bf16_f32_conv_kgo_w(size_t g, size_t nc, size_t ks, size_t nr,
+                                  size_t kr, size_t sr, const uint16_t* k,
+                                  const float* b, const void* scale,
+                                  void* packed_weights, size_t extra_bytes,
+                                  const void* params) {
+  assert(g != 0);
+  assert(nr >= sr);
+  assert(k != nullptr);
+  assert(packed_weights != nullptr);
+
+  for (size_t i = 0; i < g; i++) {
+    for (size_t nr_block_start = 0; nr_block_start < nc; nr_block_start += nr) {
+      const size_t nr_block_size = min(nc - nr_block_start, nr);
+      copy_bias(b, nr_block_start, nr_block_size, (float*)packed_weights);
+      uint16_t* packed_k =
+          (uint16_t*)((uintptr_t)packed_weights + nr * sizeof(float));
+
+      for (size_t ki = 0; ki < ks; ki++) {
+        for (size_t sr_block_offset = 0; sr_block_offset < sr;
+             sr_block_offset++) {
+          std::fill_n(packed_k, nr * kr, UINT16_C(0));
+          for (size_t nr_block_offset = (-sr_block_offset) & (sr - 1);
+               nr_block_offset < nr_block_size; nr_block_offset += sr) {
+            packed_k[nr_block_offset * kr] =
+                k[ki * g * nc + (nr_block_start + nr_block_offset)];
+          }
+          packed_k += nr * kr;
+        }
+      }
+      packed_weights = (void*)((uintptr_t)packed_k + extra_bytes);
     }
     k += nc;
     if XNN_UNPREDICTABLE (b != nullptr) {
@@ -5084,6 +5186,43 @@ void xnn_pack_f16_dwconv_ghw_w(size_t primary_tile, size_t h, size_t w,
   }
 }
 
+void xnn_pack_bf16_f32_dwconv_ghw_w(size_t primary_tile, size_t h, size_t w,
+                                    size_t c, size_t channel_tile,
+                                    const uint16_t* k, const float* b,
+                                    const void* scale, void* packed_weights,
+                                    size_t per_tile_extra_bytes,
+                                    const void* params) {
+  assert(k != nullptr);
+  assert(packed_weights != nullptr);
+  const size_t kernel_size = h * w;
+  assert(kernel_size <= primary_tile);
+
+  for (size_t cr_block_start = 0; cr_block_start < c;
+       cr_block_start += channel_tile) {
+    const size_t cr_block_size = min(c - cr_block_start, channel_tile);
+    float* packed_b = (float*)packed_weights;
+    copy_bias(b, cr_block_start, cr_block_size, packed_b);
+    uint16_t* packed_k = (uint16_t*)(packed_b + channel_tile);
+
+    // Stores the x and y index that should be processed next.
+    size_t x = 0;
+    size_t y = 0;
+    for (size_t i = 0; i < kernel_size; i++) {
+      for (size_t cr_block_offset = 0; cr_block_offset < cr_block_size;
+           cr_block_offset++) {
+        packed_k[cr_block_offset] =
+            k[((cr_block_start + cr_block_offset) * h + y) * w + x];
+      }
+      packed_k += channel_tile;
+      advance_x_y(h, &x, &y);
+    }
+    std::fill_n(packed_k, (primary_tile - kernel_size) * channel_tile,
+                UINT16_C(0));
+    packed_k += (primary_tile - kernel_size) * channel_tile;
+    packed_weights = (void*)((uintptr_t)packed_k + per_tile_extra_bytes);
+  }
+}
+
 void xnn_pack_f32_to_f16_dwconv_ghw_w(size_t primary_tile, size_t h, size_t w,
                                       size_t c, size_t channel_tile,
                                       const float* k, const float* b,
@@ -5344,6 +5483,43 @@ void xnn_pack_f16_dwconv_hwg_w(size_t primary_tile, size_t h, size_t w,
     std::fill_n(packed_weights, (primary_tile - kernel_size) * channel_tile,
                 UINT16_C(0));
     packed_weights += (primary_tile - kernel_size) * cr_block_size;
+  }
+}
+
+void xnn_pack_bf16_f32_dwconv_hwg_w(size_t primary_tile, size_t h, size_t w,
+                                    size_t c, size_t channel_tile,
+                                    const uint16_t* k, const float* b,
+                                    const void* scale, void* packed_weights,
+                                    size_t per_tile_extra_bytes,
+                                    const void* params) {
+  assert(k != nullptr);
+  assert(packed_weights != nullptr);
+  const size_t kernel_size = h * w;
+  assert(kernel_size <= primary_tile);
+
+  for (size_t cr_block_start = 0; cr_block_start < c;
+       cr_block_start += channel_tile) {
+    const size_t cr_block_size = min(c - cr_block_start, channel_tile);
+    float* packed_b = (float*)packed_weights;
+    copy_bias(b, cr_block_start, cr_block_size, packed_b);
+    uint16_t* packed_k = (uint16_t*)(packed_b + channel_tile);
+
+    // Stores the x and y index that should be processed next.
+    size_t x = 0;
+    size_t y = 0;
+    for (size_t i = 0; i < kernel_size; i++) {
+      for (size_t cr_block_offset = 0; cr_block_offset < cr_block_size;
+           cr_block_offset++) {
+        packed_k[cr_block_offset] =
+            k[(y * w + x) * c + (cr_block_start + cr_block_offset)];
+      }
+      packed_k += channel_tile;
+      advance_x_y(h, &x, &y);
+    }
+    std::fill_n(packed_k, (primary_tile - kernel_size) * channel_tile,
+                UINT16_C(0));
+    packed_k += (primary_tile - kernel_size) * channel_tile;
+    packed_weights = (void*)((uintptr_t)packed_k + per_tile_extra_bytes);
   }
 }
 
@@ -6246,5 +6422,290 @@ enum xnn_status xnn_pack_f16_spmm_w(size_t group_output_channels,
   *first_input_channel = first_ic;
   return xnn_status_success;
 }
+
+#if XNN_ENABLE_ACE && !XNN_ENABLE_KLEIDIAI
+// Portable implementation of the KleidiAI `qsi8cxp` RHS packing layout: for
+// each block of `nr` columns, K (rounded up to 32) is stored in `kr`-byte
+// steps of `nr` columns each, followed by `nr` int32 column sums, `nr` float
+// scales and `nr` float biases.
+size_t xnn_packed_stride_kai_qs8_weights_and_biases(
+    const struct xnn_gemm_config* gemm_config, size_t k,
+    size_t unused_block_size, size_t unused_k_stride, size_t extra_bytes) {
+  (void)gemm_config;
+  (void)unused_block_size;
+  (void)unused_k_stride;
+  (void)extra_bytes;
+  return round_up_po2(k, 32) * sizeof(int8_t) + sizeof(int32_t) +
+         sizeof(float) + sizeof(float);
+}
+
+void xnn_pack_kai_qs8_weights_and_biases(
+    uint32_t flags, const struct xnn_gemm_config* gemm_config,
+    size_t input_channels, size_t output_channels, size_t groups,
+    size_t unused_block_size, size_t unused_k_stride,
+    const void* accumulator_init, const void* weights,
+    xnn_init_scale_params_fn init_extra_data0_fn, const void* extra_data0,
+    size_t extra_data0_element_size,
+    xnn_init_scale_params_fn init_extra_data1_fn, const void* extra_data1,
+    size_t extra_data1_element_size, void* packed_weights_ptr,
+    const void* params) {
+  (void)unused_block_size;
+  (void)unused_k_stride;
+  (void)accumulator_init;
+  (void)init_extra_data0_fn;
+  (void)extra_data0_element_size;
+  (void)init_extra_data1_fn;
+  (void)extra_data1_element_size;
+  if (output_channels == 0 || input_channels == 0) {
+    return;
+  }
+  const size_t nr = gemm_config->nr;
+  const size_t kr = UINT32_C(1) << gemm_config->log2_kr;
+  const struct xnn_qs8_qc8w_packing_params* xnn_params =
+      reinterpret_cast<const struct xnn_qs8_qc8w_packing_params*>(params);
+  const int32_t lhs_zero_point = xnn_params->input_zero_point;
+  const float scale_multiplier = xnn_params->scale_multiplier;
+
+  const size_t n = output_channels;
+  const size_t k = input_channels;
+  const size_t k_internal = round_up_po2(k, 32);
+  const size_t block_stride =
+      nr * xnn_packed_stride_kai_qs8_weights_and_biases(
+               gemm_config, k, /*unused_block_size=*/0,
+               /*unused_k_stride=*/0, /*extra_bytes=*/0);
+  const size_t num_blocks = divide_round_up(n, nr);
+  const bool is_kxn = (flags & XNN_FLAG_TRANSPOSE_WEIGHTS) != 0;
+
+  for (size_t group = 0; group < groups; ++group) {
+    const int8_t* rhs = reinterpret_cast<const int8_t*>(weights) + group * n * k;
+    const float* bias =
+        extra_data0 ? reinterpret_cast<const float*>(extra_data0) + group * n
+                    : nullptr;
+    const float* scale =
+        extra_data1 ? reinterpret_cast<const float*>(extra_data1) + group * n
+                    : nullptr;
+    uint8_t* packed = reinterpret_cast<uint8_t*>(packed_weights_ptr) +
+                      group * num_blocks * block_stride;
+
+    for (size_t block = 0; block < num_blocks; ++block) {
+      int8_t* dst_weights = reinterpret_cast<int8_t*>(packed);
+      unaligned_int32_t* dst_sums =
+          reinterpret_cast<unaligned_int32_t*>(packed + nr * k_internal);
+      float* dst_scales = reinterpret_cast<float*>(dst_sums + nr);
+      float* dst_biases = dst_scales + nr;
+
+      for (size_t nr_idx = 0; nr_idx < nr; ++nr_idx) {
+        // Padding columns replicate the last valid column.
+        const size_t n_idx = std::min(block * nr + nr_idx, n - 1);
+        int32_t sum = 0;
+        for (size_t k_idx = 0; k_idx < k_internal; ++k_idx) {
+          int8_t v = 0;
+          if (k_idx < k) {
+            v = is_kxn ? rhs[k_idx * n + n_idx] : rhs[n_idx * k + k_idx];
+          }
+          dst_weights[((k_idx / kr) * nr + nr_idx) * kr + k_idx % kr] = v;
+          sum += v;
+        }
+        dst_sums[nr_idx] = sum * lhs_zero_point;
+        dst_scales[nr_idx] =
+            (scale != nullptr ? scale[n_idx] : 1.0f) * scale_multiplier;
+        dst_biases[nr_idx] = bias != nullptr ? bias[n_idx] : 0.0f;
+      }
+      packed += block_stride;
+    }
+  }
+}
+#endif  // XNN_ENABLE_ACE && !XNN_ENABLE_KLEIDIAI
+
+#if XNN_ARCH_ARM64 && (XNN_ENABLE_ARM_SME || XNN_ENABLE_ARM_SME2) && \
+    XNN_ENABLE_ARM_SME_ACLE && !XNN_ENABLE_KLEIDIAI
+size_t xnn_packed_stride_kai_qs8_qc4w_weights_and_biases_sme2(
+    const struct xnn_gemm_config* gemm_config, size_t k,
+    size_t unused_block_size, size_t unused_k_stride, size_t extra_bytes) {
+  (void)gemm_config;
+  (void)unused_block_size;
+  (void)unused_k_stride;
+  (void)extra_bytes;
+  return sizeof(int32_t) + round_up_po2(k, 32) / 2 + sizeof(float);
+}
+
+void xnn_pack_kai_qs8_qc4w_weights_and_biases_sme2(
+    uint32_t flags, const struct xnn_gemm_config* gemm_config,
+    size_t input_channels, size_t output_channels, size_t groups,
+    size_t unused_block_size, size_t k_stride, const void* accumulator_init,
+    const void* weights, xnn_init_scale_params_fn init_extra_data0_fn,
+    const void* extra_data0, size_t extra_data0_element_size,
+    xnn_init_scale_params_fn init_extra_data1_fn, const void* extra_data1,
+    size_t extra_data1_element_size, void* packed_weights_ptr,
+    const void* params) {
+  (void)unused_block_size;
+  (void)init_extra_data0_fn;
+  (void)init_extra_data1_fn;
+  (void)extra_data1;
+  (void)extra_data1_element_size;
+  const struct xnn_qs8_qc4w_packing_params* xnn_params =
+      reinterpret_cast<const struct xnn_qs8_qc4w_packing_params*>(params);
+
+  if (xnn_params->kernel_zero_point != 0 &&
+      xnn_params->kernel_zero_point != 8) {
+    xnn_log_error(
+        "QS8 QC4W SME2 RHS packing requires a kernel zero point of "
+        "0 (signed weights) or 8 (unsigned weights)");
+    return;
+  }
+  if (extra_data0 == nullptr) {
+    xnn_log_error("QS8 QC4W SME2 RHS packing requires scale data");
+    return;
+  }
+  if ((flags & XNN_FLAG_TRANSPOSE_WEIGHTS) != 0) {
+    assert((flags & XNN_FLAG_TRANSPOSE_WEIGHTS) == 0);
+    xnn_log_error("QS8 QC4W SME2 RHS packing requires NxK weights");
+    return;
+  }
+  if (accumulator_init == nullptr) {
+    xnn_log_error("QS8 QC4W SME2 RHS packing requires bias data");
+    return;
+  }
+
+  const size_t nr = gemm_config->nr != 0 ? gemm_config->nr : 8;
+  const size_t packed_stride =
+      nr * xnn_packed_stride_kai_qs8_qc4w_weights_and_biases_sme2(
+               gemm_config, input_channels, /*unused_block_size=*/0,
+               /*unused_k_stride=*/0, /*extra_bytes=*/0);
+  const size_t packed_group_size =
+      divide_round_up(output_channels, nr) * packed_stride;
+  const size_t rhs_stride_row = (k_stride + 1) / 2;
+  const size_t rhs_group_stride = output_channels * rhs_stride_row;
+  const int32_t k_sum_scale =
+      -static_cast<int32_t>(xnn_params->input_zero_point);
+  const float scale_multiplier = 1.0f;
+  const uint8_t* rhs = static_cast<const uint8_t*>(weights);
+
+  for (size_t group = 0; group < groups; ++group) {
+    const uint8_t* group_rhs = rhs + group * rhs_group_stride;
+    const int32_t* group_bias =
+        reinterpret_cast<const int32_t*>(
+            static_cast<const uint8_t*>(accumulator_init) +
+            group * output_channels * sizeof(int32_t));
+    const float* group_scale =
+        reinterpret_cast<const float*>(
+            static_cast<const uint8_t*>(extra_data0) +
+            group * output_channels * extra_data0_element_size);
+    uint8_t* group_packed =
+        static_cast<uint8_t*>(packed_weights_ptr) + group * packed_group_size;
+
+    xnn_pack_rhs_nxk_qsi4cxp8vsx4sf32bi32_qsx4cx_f32_i32(
+        output_channels, input_channels, nr, rhs_stride_row, packed_stride,
+        group_rhs, group_bias, group_scale, group_packed, k_sum_scale,
+        scale_multiplier, xnn_params->kernel_zero_point);
+  }
+}
+
+size_t xnn_packed_stride_kai_qs8_qc8w_weights_and_biases_sme(
+    const struct xnn_gemm_config* gemm_config, size_t k,
+    size_t unused_block_size, size_t unused_k_stride, size_t extra_bytes) {
+  (void)gemm_config;
+  (void)unused_block_size;
+  (void)unused_k_stride;
+  (void)extra_bytes;
+  return sizeof(int32_t) + round_up_po2(k, 4) * sizeof(int8_t) + sizeof(float);
+}
+
+void xnn_pack_kai_qs8_qc8w_weights_and_biases_sme(
+    uint32_t flags, const struct xnn_gemm_config* gemm_config,
+    size_t input_channels, size_t output_channels, size_t groups,
+    size_t unused_block_size, size_t k_stride, const void* accumulator_init,
+    const void* weights, xnn_init_scale_params_fn init_extra_data0_fn,
+    const void* extra_data0, size_t extra_data0_element_size,
+    xnn_init_scale_params_fn init_extra_data1_fn, const void* extra_data1,
+    size_t extra_data1_element_size, void* packed_weights_ptr,
+    const void* params) {
+  (void)unused_block_size;
+  (void)k_stride;
+  (void)init_extra_data0_fn;
+  (void)extra_data0_element_size;
+  (void)init_extra_data1_fn;
+  (void)extra_data1;
+  (void)extra_data1_element_size;
+  if (output_channels == 0 || input_channels == 0) {
+    return;
+  }
+
+  const size_t nr = gemm_config->nr != 0 ? gemm_config->nr : 8;
+  const size_t kr = UINT32_C(1) << gemm_config->log2_kr;
+  assert(kr == 4);
+  const struct xnn_qs8_packing_params* xnn_params =
+      reinterpret_cast<const struct xnn_qs8_packing_params*>(params);
+  const int32_t lhs_zero_point = xnn_params->input_zero_point;
+
+  const size_t n = output_channels;
+  const size_t k = input_channels;
+  const size_t k_rounded = round_up_po2(k, 4);
+  const size_t block_stride =
+      nr * xnn_packed_stride_kai_qs8_qc8w_weights_and_biases_sme(
+               gemm_config, k, /*unused_block_size=*/0,
+               /*unused_k_stride=*/0, /*extra_bytes=*/0);
+  const size_t num_blocks = divide_round_up(n, nr);
+  const bool is_kxn = (flags & XNN_FLAG_TRANSPOSE_WEIGHTS) != 0;
+
+  for (size_t group = 0; group < groups; ++group) {
+    const int8_t* rhs =
+        reinterpret_cast<const int8_t*>(weights) + group * n * k;
+    const int32_t* bias =
+        accumulator_init != nullptr
+            ? reinterpret_cast<const int32_t*>(accumulator_init) + group * n
+            : nullptr;
+    const float* scale =
+        extra_data0 != nullptr
+            ? reinterpret_cast<const float*>(
+                  static_cast<const uint8_t*>(extra_data0) +
+                  group * n * extra_data0_element_size)
+            : nullptr;
+    uint8_t* packed = static_cast<uint8_t*>(packed_weights_ptr) +
+                      group * num_blocks * block_stride;
+
+    for (size_t block = 0; block < num_blocks; ++block) {
+      unaligned_int32_t* dst_biases =
+          reinterpret_cast<unaligned_int32_t*>(packed);
+      int8_t* dst_weights =
+          reinterpret_cast<int8_t*>(packed + nr * sizeof(int32_t));
+      uint8_t* dst_scales =
+          packed + nr * sizeof(int32_t) + nr * k_rounded * sizeof(int8_t);
+
+      for (size_t nr_idx = 0; nr_idx < nr; ++nr_idx) {
+        const size_t n_idx = block * nr + nr_idx;
+        if (n_idx < n) {
+          int32_t sum = 0;
+          for (size_t k_idx = 0; k_idx < k_rounded; ++k_idx) {
+            int8_t v = 0;
+            if (k_idx < k) {
+              v = is_kxn ? rhs[k_idx * n + n_idx] : rhs[n_idx * k + k_idx];
+            }
+            dst_weights[(k_idx / kr) * (nr * kr) + nr_idx * kr + (k_idx % kr)] =
+                v;
+            sum += static_cast<int32_t>(v);
+          }
+          const int32_t b_val = bias != nullptr ? bias[n_idx] : 0;
+          dst_biases[nr_idx] =
+              static_cast<int32_t>(static_cast<uint32_t>(b_val) -
+                                   static_cast<uint32_t>(lhs_zero_point) *
+                                       static_cast<uint32_t>(sum));
+          unaligned_store_f32(dst_scales + nr_idx * sizeof(float),
+                              scale != nullptr ? scale[n_idx] : 1.0f);
+        } else {
+          for (size_t k_idx = 0; k_idx < k_rounded; ++k_idx) {
+            dst_weights[(k_idx / kr) * (nr * kr) + nr_idx * kr + (k_idx % kr)] =
+                0;
+          }
+          dst_biases[nr_idx] = 0;
+          unaligned_store_f32(dst_scales + nr_idx * sizeof(float), 0.0f);
+        }
+      }
+      packed += block_stride;
+    }
+  }
+}
+#endif  // XNN_ARCH_ARM64 && (XNN_ENABLE_ARM_SME || XNN_ENABLE_ARM_SME2) &&
+        // XNN_ENABLE_ARM_SME_ACLE && !XNN_ENABLE_KLEIDIAI
 
 }  // extern "C"

@@ -176,6 +176,23 @@ vec<T, N> round_small(vec<T, N> a) {
   return (magic + a) - magic;
 }
 
+// Computes 2^b * (expm1_r + 1) - m, given exp2_b = 2^b.
+template <int m, typename T, size_t N>
+YNN_ALWAYS_INLINE vec<T, N> scale_expm1(vec<T, N> exp2_b, vec<T, N> expm1_r) {
+  if constexpr (m == 0) {
+    // Computing 2^b * expm1_r + 2^b without FMA rounds 2^b * expm1_r on its
+    // own, which can be subnormal when the result is not and flush to zero
+    // under FTZ. Scaling by 2^b last is exact.
+    return (expm1_r + broadcast<N>(static_cast<T>(1))) * exp2_b;
+  } else {
+    // We avoid catastrophic cancellation by distributing 2^b, and then
+    // reassociating the subtraction, so when 2^b = m we keep the low bits of
+    // the result.
+    return multiply_add(exp2_b, expm1_r,
+                        exp2_b - broadcast<N>(static_cast<T>(m)));
+  }
+}
+
 // Implements exp(x) (m = 0) or expm1(x) (m = 1), given polynomials
 // such that expm1(x) ~= x*P(x)/Q(x) for x in [-0.5, 0.5], i.e. the
 // polynomials P(x)/Q(x) approximate the error after 1 term of the Taylor
@@ -200,19 +217,14 @@ YNN_ALWAYS_INLINE vec<T, N> exp_taylor1(vec<T, N> x, const P& p,
 
   auto exp2_r = eval_polynomial(p, r) * r;
 
-  // Compute 2^b * (exp(r) + 1) - m. We avoid catastrophic cancellation
-  // by distributing 2^b, and then reassociating the subtraction, so when
-  // 2^b = m we keep the low bits of the result.
-  auto exp_x =
-      multiply_add(exp2_b, exp2_r, exp2_b - broadcast<N>(static_cast<T>(m)));
+  auto exp_x = scale_expm1<m>(exp2_b, exp2_r);
   return select(b > broadcast<N>(max_b), exp_x + exp_x, exp_x);
 }
 
 // Implements exp(x) (m = 0) or expm1(x) (m = 1), given a polynomial
-// such that expm1(x) ~= x + x^2*P(x) for x in [-0.5, 0.5], i.e. the
+// such that expm1(x) ~= x + x^2*P(x) for x in [-ln(2)/2, ln(2)/2], i.e. the
 // polynomials P(x)/Q(x) approximate the error after 2 terms of the Taylor
 // series.
-// See rational_approximation.py for the polynomial generation logic.
 template <int m, typename T, size_t N, typename P, typename Q>
 YNN_ALWAYS_INLINE vec<T, N> exp_taylor2(vec<T, N> x, const P& p, const Q& q,
                                         T min_x, T max_x, T log2e,
@@ -235,11 +247,7 @@ YNN_ALWAYS_INLINE vec<T, N> exp_taylor2(vec<T, N> x, const P& p, const Q& q,
   auto q_r = eval_polynomial(q, r, r2);
   auto exp2_r = multiply_add(r2, divide(p_r, q_r), r);  // r^2 * p_r + r
 
-  // Compute 2^b * (exp(r) + 1) - m. We avoid catastrophic cancellation
-  // by distributing 2^b, and then reassociating the subtraction, so when
-  // 2^b = m we keep the low bits of the result.
-  auto exp_x =
-      multiply_add(exp2_b, exp2_r, exp2_b - broadcast<N>(static_cast<T>(m)));
+  auto exp_x = scale_expm1<m>(exp2_b, exp2_r);
   return select(b > broadcast<N>(max_b), exp_x + exp_x, exp_x);
 }
 
@@ -265,14 +273,18 @@ static vec<float, N> exp_impl(vec<float, N> x, precision12) {
 
 template <int m, size_t N>
 static vec<float, N> exp_impl(vec<float, N> x) {
-  std::array<float, 7> p = {
-      -4.9866619520e-05f,
-      2.2773783712e-04f,
-      1.4132461511e-03f,
-      8.3242934197e-03f,
-      4.1665628552e-02f,
-      1.6666725278e-01f,
-      4.9999994040e-01f,
+  // P(r) = 1/2 + r*Q(r), where Q is a minimax fit of
+  // (expm1(r) - r - r^2/2) / r^3 on [-ln(2)/2, ln(2)/2]. r + r^2*P(r) is within
+  // 0.02 ULP of expm1(r). Generated with Sollya:
+  //   dom = [-log(2)/2; log(2)/2];
+  //   fpminimax((expm1(x) - x - x^2/2) / x^3, 4, [|SG...|], dom);
+  std::array<float, 6> p = {
+      1.9979433273e-04f,
+      1.3926025713e-03f,
+      8.3331689239e-03f,
+      4.1666556150e-02f,
+      1.6666667163e-01f,
+      5.0000000000e-01f,
   };
   constexpr float log2e = 1.4426950408889634f;
   constexpr float ln2_hi = 6.9314575195e-01f;
@@ -285,18 +297,23 @@ static vec<float, N> exp_impl(vec<float, N> x) {
 
 template <int m, size_t N>
 static vec<double, N> exp_impl(vec<double, N> x) {
+  // P(r) = 1/2 + r*Q(r), as for float above. r + r^2*P(r) is within 0.003 ULP
+  // of expm1(r). Generated with Sollya:
+  //   dom = [-log(2)/2; log(2)/2];
+  //   fpminimax(expm1(x), [|3, 4, 5, 6, 7, 8, 9, 10, 11, 12|], [|D...|], dom,
+  //             relative, floating, x + 0.5*x^2);
   std::array<double, 11> p = {
-      2.119890244143296032e-09,
-      2.521079371356939368e-08,
-      2.755585399809175769e-07,
-      2.755675838881680360e-06,
-      2.480158976814372031e-05,
-      1.984127071808468106e-04,
-      1.388888888680978647e-03,
-      8.333333332743943569e-03,
-      4.166666666668113195e-02,
-      1.666666666666796748e-01,
-      4.999999999999995559e-01,
+      2.088315703950183599e-09,
+      2.510912613729357576e-08,
+      2.755737370931683058e-07,
+      2.755724391307656133e-06,
+      2.480158721302026944e-05,
+      1.984126988647339027e-04,
+      1.388888888893592211e-03,
+      8.333333333321464240e-03,
+      4.166666666666658803e-02,
+      1.666666666666667684e-01,
+      5.000000000000000000e-01,
   };
   constexpr double log2e = 1.4426950408889634;
   constexpr double ln2_hi = 6.93147180369123816490e-01;
@@ -436,15 +453,16 @@ static vec<float, N> log_impl(vec<float, N> x, precision12) {
 
 template <int p, size_t N>
 static vec<float, N> log_impl(vec<float, N> x) {
-  std::array<float, 3> P = {
-      -5.4032374173e-03f,
-      -3.3338883519e-01f,
-      -4.9999994040e-01f,
+  std::array<float, 4> P = {
+      1.0975961341e-03f,
+      -8.6822109297e-03f,
+      -2.8452688456e-01f,
+      -3.7500002980e-01f,
   };
   std::array<float, 3> Q = {
-      3.9975959063e-01f,
-      1.3334366083e+00f,
-      1.0000000000e+00f,
+      3.5507091880e-01f,
+      1.0690534115e+00f,
+      7.5000000000e-01f,
   };
   return log_taylor2<p, int32_t>(x, P, Q);
 }
@@ -1112,6 +1130,343 @@ template <typename T, size_t N>
 static vec<T, N> tan(vec<T, N> x) {
   auto sincos = internal::sincos(x);
   return sincos[0] / sincos[1];
+}
+
+namespace internal {
+
+// Preserves the mask type across `&` / `|` when masks are narrow integer
+// typedefs such as AVX-512 `__mmask8` or `__mmask16` (which C++ promotes to
+// `int`).
+template <typename M>
+YNN_ALWAYS_INLINE M mask_and(M a, M b) {
+  return static_cast<M>(a & b);
+}
+
+template <typename M>
+YNN_ALWAYS_INLINE M mask_or(M a, M b) {
+  return static_cast<M>(a | b);
+}
+
+template <typename T, size_t N>
+YNN_ALWAYS_INLINE std::pair<vec<T, N>, vec<T, N>> fast_two_sum(vec<T, N> a,
+                                                               vec<T, N> b) {
+  auto s = a + b;
+  auto e = (a - s) + b;
+  return {s, e};
+}
+
+template <typename T, size_t N>
+YNN_ALWAYS_INLINE std::pair<vec<T, N>, vec<T, N>> two_sum(vec<T, N> a,
+                                                          vec<T, N> b) {
+  auto s = a + b;
+  auto v = s - a;
+  auto e = (a - (s - v)) + (b - v);
+  return {s, e};
+}
+
+template <typename T, size_t N>
+YNN_ALWAYS_INLINE std::pair<vec<T, N>, vec<T, N>> two_prod(vec<T, N> a,
+                                                           vec<T, N> b) {
+#ifdef YNN_HAVE_FMA
+  auto p = a * b;
+  auto e = fma(a, b, -p);
+  return {p, e};
+#else
+  constexpr int shift = (mantissa_bits(T{}) + 2) / 2;
+  const auto split = broadcast<N>(static_cast<T>((1ull << shift) + 1ull));
+  auto ca = a * split;
+  auto a_hi = ca - (ca - a);
+  auto a_lo = a - a_hi;
+  auto cb = b * split;
+  auto b_hi = cb - (cb - b);
+  auto b_lo = b - b_hi;
+  auto p = a * b;
+  auto e = ((a_hi * b_hi - p) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo;
+  return {p, e};
+#endif
+}
+
+// Computes log2(m) as (hi, lo) for m in [sqrt(2)/2, sqrt(2)] via
+// u = (m - 1) / (m + 1).
+template <size_t N>
+YNN_ALWAYS_INLINE std::pair<vec<float, N>, vec<float, N>> log2_mantissa_dd(
+    vec<float, N> m) {
+  auto one = broadcast<N>(1.0f);
+  auto n = m - one;
+  auto d = fast_two_sum(one, m);
+  auto inv_d = one / d.first;
+  auto u_hi = n * inv_d;
+  auto prod = two_prod(u_hi, d.first);
+  auto u_lo = (((n - prod.first) - prod.second) - u_hi * d.second) * inv_d;
+  auto u = fast_two_sum(u_hi, u_lo);
+  u_hi = u.first;
+  u_lo = u.second;
+
+  auto u2 = u_hi * u_hi;
+  constexpr std::array<float, 4> P = {
+      2.7584844828e-01f,
+      3.2034704089e-01f,
+      4.1220006347e-01f,
+      5.7707804441e-01f,
+  };
+  auto p = eval_polynomial(P, u2);
+
+  constexpr float c3_hi = 9.6179670095e-01f;
+  constexpr float c3_lo = -7.0284618126e-09f;
+  constexpr float c1_hi = 2.8853900433e+00f;
+  constexpr float c1_lo = 3.8519260670e-08f;
+
+  auto u2_dd = two_prod(u_hi, u_hi);
+  auto u3_dd = two_prod(u2_dd.first, u_hi);
+  auto u3_lo =
+      multiply_add(u2_dd.first, broadcast<N>(3.0f) * u_lo,
+                   multiply_add(u2_dd.second, u_hi, u3_dd.second));
+
+  auto poly_hi = multiply_add(p, u2 * u3_dd.first,
+                              broadcast<N>(c3_lo) * u3_dd.first);
+  auto t3 = two_prod(broadcast<N>(c3_hi), u3_dd.first);
+  auto tail = (t3.second + broadcast<N>(c3_hi) * u3_lo) + poly_hi;
+
+  auto t1 = two_prod(broadcast<N>(c1_hi), u_hi);
+  auto lo = t1.second +
+            multiply_add(broadcast<N>(c1_hi), u_lo,
+                         broadcast<N>(c1_lo) * u_hi) +
+            tail;
+  auto s = fast_two_sum(t1.first, t3.first);
+  return fast_two_sum(s.first, s.second + lo);
+}
+
+template <size_t N>
+YNN_ALWAYS_INLINE std::pair<vec<double, N>, vec<double, N>> log2_mantissa_dd(
+    vec<double, N> m) {
+  auto one = broadcast<N>(1.0);
+  auto n = m - one;
+  auto d = fast_two_sum(one, m);
+  auto inv_d = one / d.first;
+  auto u_hi = n * inv_d;
+  auto prod = two_prod(u_hi, d.first);
+  auto u_lo = (((n - prod.first) - prod.second) - u_hi * d.second) * inv_d;
+  auto u = fast_two_sum(u_hi, u_lo);
+  u_hi = u.first;
+  u_lo = u.second;
+
+  auto u2 = u_hi * u_hi;
+  constexpr std::array<double, 9> P = {
+      1.5526704458257392649e-01, 1.5085312670504313903e-01,
+      1.6975921991934467270e-01, 1.9235880810769975802e-01,
+      2.2195308864344373556e-01, 2.6230818922137755234e-01,
+      3.2059889797541468726e-01, 4.1219858311113227733e-01,
+      5.7707801635558531039e-01,
+  };
+  auto p = eval_polynomial(P, u2);
+
+  constexpr double c3_hi = 9.61796693925975554e-01;
+  constexpr double c3_lo = 5.05776166481259068e-17;
+  constexpr double c1_hi = 2.88539008177792677e+00;
+  constexpr double c1_lo = 4.07105474818620662e-17;
+
+  auto u2_dd = two_prod(u_hi, u_hi);
+  auto u3_dd = two_prod(u2_dd.first, u_hi);
+  auto u3_lo =
+      multiply_add(u2_dd.first, broadcast<N>(3.0) * u_lo,
+                   multiply_add(u2_dd.second, u_hi, u3_dd.second));
+
+  auto u5_dd = two_prod(u3_dd.first, u2_dd.first);
+  auto u5_lo =
+      u5_dd.second + u3_dd.first * u2_dd.second + u3_lo * u2_dd.first;
+  auto t5 = two_prod(p, u5_dd.first);
+  auto poly_tail =
+      t5.second + p * u5_lo + broadcast<N>(c3_lo) * u3_dd.first;
+
+  auto t3 = two_prod(broadcast<N>(c3_hi), u3_dd.first);
+  auto s35 = fast_two_sum(t3.first, t5.first);
+  auto tail35 =
+      s35.second + (t3.second + broadcast<N>(c3_hi) * u3_lo) + poly_tail;
+
+  auto t1 = two_prod(broadcast<N>(c1_hi), u_hi);
+  auto s = fast_two_sum(t1.first, s35.first);
+  auto lo = s.second +
+            (t1.second + multiply_add(broadcast<N>(c1_hi), u_lo,
+                                      broadcast<N>(c1_lo) * u_hi)) +
+            tail35;
+  return fast_two_sum(s.first, lo);
+}
+
+template <size_t N>
+YNN_ALWAYS_INLINE vec<float, N> exp2_dd(vec<float, N> z_hi,
+                                        vec<float, N> z_lo) {
+  auto zero = broadcast<N>(0.0f);
+  auto min_z = broadcast<N>(-152.0f);
+  auto max_z = broadcast<N>(129.0f);
+  auto z_nan = isnan(z_hi);
+  auto z_clamped = select(z_nan, zero, min(max(z_hi, min_z), max_z));
+  auto k = round_small(z_clamped);
+  auto in_range = mask_and(z_hi >= min_z, z_hi <= max_z);
+  auto r_hi = select(in_range, z_clamped - k, zero);
+  z_lo = select(in_range, z_lo, zero);
+  auto r = r_hi + z_lo;
+
+  constexpr float ln2_hi = 6.9314718246e-01f;
+  constexpr float ln2_lo = -1.9046542121e-09f;
+  constexpr std::array<float, 5> P = {
+      1.5444883320e-04f, 1.3381302124e-03f, 9.6181035042e-03f,
+      5.5503811687e-02f, 2.4022650719e-01f,
+  };
+  auto p = eval_polynomial(P, r);
+
+  auto rl = two_prod(r_hi, broadcast<N>(ln2_hi));
+  auto tail = rl.second + r_hi * broadcast<N>(ln2_lo) +
+              z_lo * broadcast<N>(ln2_hi) + (r * r) * p;
+  auto two_r = broadcast<N>(1.0f) + (rl.first + tail);
+
+  auto k1 = min(max(k, broadcast<N>(-126.0f)), broadcast<N>(127.0f));
+  auto k2 = k - k1;
+  return select(z_nan, z_hi, (two_r * exp2_round(k2)) * exp2_round(k1));
+}
+
+template <size_t N>
+YNN_ALWAYS_INLINE vec<double, N> exp2_dd(vec<double, N> z_hi,
+                                         vec<double, N> z_lo) {
+  auto zero = broadcast<N>(0.0);
+  auto min_z = broadcast<N>(-1077.0);
+  auto max_z = broadcast<N>(1025.0);
+  auto z_nan = isnan(z_hi);
+  auto z_clamped = select(z_nan, zero, min(max(z_hi, min_z), max_z));
+  auto k = round_small(z_clamped);
+  auto in_range = mask_and(z_hi >= min_z, z_hi <= max_z);
+  auto r_hi = select(in_range, z_clamped - k, zero);
+  z_lo = select(in_range, z_lo, zero);
+  auto r = r_hi + z_lo;
+
+  constexpr double ln2_hi = 6.9314718055994528623e-01;
+  constexpr double ln2_lo = 2.3190468138462995584e-17;
+  constexpr std::array<double, 10> P = {
+      4.4541034105870399950e-10, 7.0709778665081382545e-09,
+      1.0178067267449427280e-07, 1.3215451633221433605e-06,
+      1.5252733820795802658e-05, 1.5403530424776528535e-04,
+      1.3333558146423213093e-03, 9.6181291076186652828e-03,
+      5.5504108664821583119e-02, 2.4022650695910074958e-01,
+  };
+  auto p = eval_polynomial(P, r);
+
+  auto rl = two_prod(r_hi, broadcast<N>(ln2_hi));
+  auto tail = rl.second + r_hi * broadcast<N>(ln2_lo) +
+              z_lo * broadcast<N>(ln2_hi) + (r * r) * p;
+  auto one_plus = fast_two_sum(broadcast<N>(1.0), rl.first);
+  auto two_r = one_plus.first + (one_plus.second + tail);
+
+  auto k1 = min(max(k, broadcast<N>(-1022.0)), broadcast<N>(1023.0));
+  auto k2 = k - k1;
+  return select(z_nan, z_hi, (two_r * exp2_round(k2)) * exp2_round(k1));
+}
+
+template <typename Int, typename T, size_t N>
+static vec<T, N> pow_impl(vec<T, N> x, vec<T, N> y) {
+  constexpr int kMantBits = mantissa_bits(T{});
+  constexpr T kScaleUp = sizeof(T) == 4 ? 0x1p+24f : 0x1p+53;
+  constexpr T kScaleExp = sizeof(T) == 4 ? 24.0f : 53.0;
+  constexpr T kMaxAbsY = sizeof(T) == 4 ? 0x1p+33f : 0x1p+65;
+  constexpr T kSqrt2 = static_cast<T>(1.41421356237309504880);
+
+  auto zero = broadcast<N>(T{0});
+  auto one = broadcast<N>(T{1});
+  auto half = broadcast<N>(T{0.5});
+  auto inf = broadcast<N>(std::numeric_limits<T>::infinity());
+  auto nan = broadcast<N>(std::numeric_limits<T>::quiet_NaN());
+  auto smallest_normal = broadcast<N>(std::numeric_limits<T>::min());
+
+  auto ax = abs(x);
+  auto ay = abs(y);
+
+  // Classify integer and odd-integer exponents in floating point so SSE2 (no
+  // 64-bit integer compare or roundps/roundpd) needs no integer SIMD ops.
+  auto magic_int = broadcast<N>(static_cast<T>(1ull << kMantBits));
+  auto two_to_p = broadcast<N>(static_cast<T>(2ull << kMantBits));
+  auto ay_rint = (ay + magic_int) - magic_int;
+  auto is_y_int =
+      mask_and(isfinite(y), mask_or(ay >= magic_int, ay == ay_rint));
+  auto hy = ay * half;
+  auto hy_rint = (hy + magic_int) - magic_int;
+  auto is_y_odd_int =
+      mask_and(mask_and(is_y_int, ay < two_to_p), hy != hy_rint);
+
+  // Normalize subnormal |x| when DAZ is disabled; under DAZ, `x == zero`
+  // below already selects the signed-zero base path via floating-point compare.
+  auto is_tiny = ax < smallest_normal;
+  auto ax_norm = select(is_tiny, ax * broadcast<N>(kScaleUp), ax);
+  auto safe_ax =
+      select(mask_and(ax_norm > zero, ax_norm < inf), ax_norm, one);
+  auto e =
+      floor_log2(safe_ax) - select(is_tiny, broadcast<N>(kScaleExp), zero);
+
+  auto mant_mask = broadcast<N>(mantissa_mask(T{}));
+  auto one_bits = bit_cast<vec<Int, N>>(one);
+  auto m_bits = (bit_cast<vec<Int, N>>(safe_ax) & mant_mask) | one_bits;
+  auto m = bit_cast<vec<T, N>>(m_bits);
+  auto large_m = m > broadcast<N>(kSqrt2);
+  e = select(large_m, e + one, e);
+  m = select(large_m, m * half, m);
+
+  auto log2_m = log2_mantissa_dd(m);
+  auto log2_x = two_sum(e, log2_m.first);
+  log2_x = fast_two_sum(log2_x.first, log2_x.second + log2_m.second);
+
+  auto y_clamped =
+      min(max(y, broadcast<N>(-kMaxAbsY)), broadcast<N>(kMaxAbsY));
+  auto z = two_prod(y_clamped, log2_x.first);
+  z = fast_two_sum(z.first, multiply_add(y_clamped, log2_x.second, z.second));
+
+  auto result = exp2_dd(z.first, z.second);
+
+  auto x_lt_zero = x < zero;
+  auto neg_x_res =
+      select(is_y_int, select(is_y_odd_int, copysign(result, x), result), nan);
+  result = select(x_lt_zero, neg_x_res, result);
+
+  auto y_gt_zero = y > zero;
+  auto inf_mag = select(y_gt_zero, inf, zero);
+  result = select(ax == inf,
+                  select(mask_and(x_lt_zero, is_y_odd_int),
+                         copysign(inf_mag, x), inf_mag),
+                  result);
+
+  auto zero_mag = select(y_gt_zero, zero, inf);
+  result = select(x == zero,
+                  select(is_y_odd_int, copysign(zero_mag, x), zero_mag),
+                  result);
+
+  auto y_inf_mag = select(
+      ax > one, select(y_gt_zero, inf, zero), select(y_gt_zero, zero, inf));
+  result = select(ay == inf, select(ax == one, one, y_inf_mag), result);
+
+  // IEEE 754-2008: pow(+1, qNaN) == 1 and pow(qNaN, +-0) == 1, whereas sNaN
+  // (quiet bit == 0, i.e. < 1.5 when given exponent 0) propagates qNaN.
+  auto one_point_five = broadcast<N>(T{1.5});
+  auto x_snan = mask_and(
+      isnan(x),
+      bit_cast<vec<T, N>>((bit_cast<vec<Int, N>>(x) & mant_mask) | one_bits) <
+          one_point_five);
+  auto y_snan = mask_and(
+      isnan(y),
+      bit_cast<vec<T, N>>((bit_cast<vec<Int, N>>(y) & mant_mask) | one_bits) <
+          one_point_five);
+
+  result = select(mask_or(isnan(x), isnan(y)), nan, result);
+  result = select(mask_or(x == one, y == zero), one, result);
+  result = select(mask_or(x_snan, y_snan), nan, result);
+  return result;
+}
+
+}  // namespace internal
+
+template <size_t N>
+static vec<float, N> pow(vec<float, N> x, vec<float, N> y) {
+  return internal::pow_impl<int32_t>(x, y);
+}
+
+template <size_t N>
+static vec<double, N> pow(vec<double, N> x, vec<double, N> y) {
+  return internal::pow_impl<int64_t>(x, y);
 }
 
 }  // namespace simd

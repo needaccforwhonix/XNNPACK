@@ -22,6 +22,8 @@ cc_library(
     deps = [
         ":utils",
         "//:XNNPACK",
+        "//litert/tensor:arithmetic_graph",
+        "//litert/tensor:datatypes",
         "//litert/tensor/backends/common_nnpack:graph",
         "//litert/tensor/utils:macros",
         "@abseil-cpp//absl/status",
@@ -50,6 +52,7 @@ cc_test(
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
         "@abseil-cpp//absl/types:source_location",
+        "@com_google_googletest//:gtest",
         "@com_google_googletest//:gtest_main",  # gunit
     ],
 )
@@ -78,28 +81,71 @@ cc_library(
 )
 
 cc_library(
+    name = "dequantize",
+    srcs = ["dequantize.cc"],
+    hdrs = ["dequantize.h"],
+    deps = [
+        "//litert/tensor",
+        "//litert/tensor:datatypes",
+        "//litert/tensor/internal:graph",
+        "//litert/tensor/utils:macros",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:str_format",
+        "@abseil-cpp//absl/types:span",
+    ],
+)
+
+cc_test(
+    name = "dequantize_test",
+    srcs = ["dequantize_test.cc"],
+    deps = [
+        ":dequantize",
+        "//litert/tensor",
+        "//litert/tensor:datatypes",
+        "//litert/tensor/internal:graph",
+        "@abseil-cpp//absl/status",
+        "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/status:statusor",
+        "@abseil-cpp//absl/types:span",
+        "@com_google_googletest//:gtest",
+        "@com_google_googletest//:gtest_main",  # gunit
+    ],
+)
+
+cc_library(
     name = "conversion",
     srcs = ["conversion.cc"],
     hdrs = ["conversion.h"],
     deps = [
+        ":dequantize",
         ":graph",
         ":utils",
         "//:XNNPACK",
         "//litert/tensor",
+        "//litert/tensor:arithmetic_graph",
         "//litert/tensor:datatypes",
         "//litert/tensor/backends/common_nnpack:conversion",
         "//litert/tensor/backends/common_nnpack:graph",
         "//litert/tensor/internal:graph",
         "//litert/tensor/internal:graph_traversal",
+        "//litert/tensor/internal:tensor_hash",
         "//litert/tensor/internal:type_id",
         "//litert/tensor/utils:macros",
+        "@abseil-cpp//absl/algorithm:container",
         "@abseil-cpp//absl/base",
+        "@abseil-cpp//absl/base:core_headers",
         "@abseil-cpp//absl/base:no_destructor",
         "@abseil-cpp//absl/container:flat_hash_map",
+        "@abseil-cpp//absl/container:flat_hash_set",
+        "@abseil-cpp//absl/functional:any_invocable",
+        "@abseil-cpp//absl/log:absl_log",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/strings:string_view",
+        "@abseil-cpp//absl/synchronization",
         "@abseil-cpp//absl/types:span",
     ],
 )
@@ -110,14 +156,18 @@ cc_test(
     deps = [
         ":arithmetic",
         ":conversion",
+        ":graph",
         "//:XNNPACK",
         "//litert/tensor",
         "//litert/tensor:arithmetic",
         "//litert/tensor:datatypes",
         "//litert/tensor/backends/common_nnpack:graph",
         "//litert/tensor/utils:matchers",
+        "@abseil-cpp//absl/cleanup",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:status_matchers",
+        "@abseil-cpp//absl/types:span",
+        "@com_google_googletest//:gtest",
         "@com_google_googletest//:gtest_main",  # gunit
     ],
 )
@@ -130,13 +180,18 @@ cc_test(
         ":conversion",
         "//:XNNPACK",
         "//litert/tensor",
+        "//litert/tensor:arithmetic",
+        "//litert/tensor:buffer",
+        "//litert/tensor:datatypes",
         "//litert/tensor/backends/testing:numerical_test_suite",
         "//litert/tensor/runners/xnnpack:runner",
         "//litert/tensor/utils:macros",
+        "//litert/tensor/utils:matchers",
         "@abseil-cpp//absl/status",
         "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
         "@abseil-cpp//absl/types:span",
+        "@com_google_googletest//:gtest",
         "@com_google_googletest//:gtest_main",  # gunit
     ],
 )
@@ -156,6 +211,7 @@ cc_test(
         "//litert/tensor/runners/xnnpack:runner",
         "//litert/tensor/utils:matchers",
         "@abseil-cpp//absl/status",
+        "@com_google_googletest//:gtest",
         "@com_google_googletest//:gtest_main",  # gunit
     ],
 )

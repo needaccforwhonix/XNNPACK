@@ -40,6 +40,22 @@ XNN_INTERNAL const struct xnn_pack_lh_config*
 xnn_init_x16_igemm_pack_lh_config();
 
 XNN_INTERNAL const struct xnn_binary_elementwise_config*
+xnn_init_bf16_vadd_config();
+XNN_INTERNAL const struct xnn_binary_elementwise_config*
+xnn_init_bf16_vdiv_config();
+XNN_INTERNAL const struct xnn_binary_elementwise_config*
+xnn_init_bf16_vmax_config();
+XNN_INTERNAL const struct xnn_binary_elementwise_config*
+xnn_init_bf16_vmin_config();
+XNN_INTERNAL const struct xnn_binary_elementwise_config*
+xnn_init_bf16_vmul_config();
+XNN_INTERNAL const struct xnn_binary_elementwise_config*
+xnn_init_bf16_vprelu_config();
+XNN_INTERNAL const struct xnn_binary_elementwise_config*
+xnn_init_bf16_vsub_config();
+XNN_INTERNAL const struct xnn_binary_elementwise_config*
+xnn_init_bf16_vsqrdiff_config();
+XNN_INTERNAL const struct xnn_binary_elementwise_config*
 xnn_init_f16_vadd_config();
 XNN_INTERNAL const struct xnn_binary_elementwise_config*
 xnn_init_f16_vdiv_config();
@@ -259,12 +275,15 @@ XNN_INTERNAL const struct xnn_xx_pad_config* xnn_init_xx_pad_config();
 
 XNN_INTERNAL const struct xnn_avgpool_config* xnn_init_f16_avgpool_config();
 XNN_INTERNAL const struct xnn_avgpool_config* xnn_init_f32_avgpool_config();
+XNN_INTERNAL const struct xnn_avgpool_config* xnn_init_qs8_avgpool_config();
+XNN_INTERNAL const struct xnn_avgpool_config* xnn_init_qu8_avgpool_config();
 
 XNN_INTERNAL const struct xnn_avgpool_config* xnn_init_f16_pavgpool_config();
 XNN_INTERNAL const struct xnn_avgpool_config* xnn_init_f32_pavgpool_config();
 
 #define XNN_MAX_F16_DWCONV_UKERNELS 4
 #define XNN_MAX_F32_DWCONV_UKERNELS 4
+#define XNN_MAX_BF16_F32_DWCONV_UKERNELS 4
 #define XNN_MAX_QC8_DWCONV_UKERNELS 3
 #define XNN_MAX_QS8_DWCONV_UKERNELS 2
 #define XNN_MAX_QU8_DWCONV_UKERNELS 2
@@ -273,6 +292,7 @@ XNN_INTERNAL const struct xnn_dwconv_config* xnn_init_f16_dwconv_config();
 XNN_INTERNAL const struct xnn_dwconv_config* xnn_init_f32_dwconv_config();
 XNN_INTERNAL const struct xnn_kai_dwconv_config*
 xnn_init_kai_f32_dwconv_config();
+XNN_INTERNAL const struct xnn_dwconv_config* xnn_init_bf16_f32_dwconv_config();
 XNN_INTERNAL const struct xnn_dwconv_config* xnn_init_qs8_qc8w_dwconv_config();
 XNN_INTERNAL const struct xnn_dwconv_config* xnn_init_qs8_dwconv_config();
 XNN_INTERNAL const struct xnn_dwconv_config* xnn_init_qu8_dwconv_config();
@@ -390,6 +410,7 @@ static inline bool xnn_is_hmp_igemm_ukernel(
 }
 
 XNN_INTERNAL const struct xnn_gemm_config* xnn_init_bf16_f32_gemm_config();
+XNN_INTERNAL const struct xnn_gemm_config* xnn_init_bf16_f32_igemm_config();
 XNN_INTERNAL const struct xnn_gemm_config* xnn_init_f16_gemm_config();
 XNN_INTERNAL const struct xnn_gemm_config* xnn_init_f32_gemm_config(
     uint32_t flags);

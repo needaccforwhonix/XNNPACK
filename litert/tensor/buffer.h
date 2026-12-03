@@ -18,6 +18,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -63,9 +64,21 @@ class LockedBufferSpan {
   LockedBufferSpan(std::unique_ptr<Y, Deleter> data, size_t count)
       : data_(data.release(), data.get_deleter()), bytes_(count * sizeof(T)) {}
 
-  static LockedBufferSpan Empty() {
-    return LockedBufferSpan(nullptr, [](T*) {}, 0);
+  // Returns a span over `count` elements at `data` that doesn't own or keep
+  // alive the data; the caller must keep `data` valid while the span is used.
+  static LockedBufferSpan Unowned(T* data, size_t count) noexcept {
+    return LockedBufferSpan(std::shared_ptr<T>(), data, count);
   }
+
+  // Returns a span over `count` elements at `data` that keeps `owner` (which
+  // must own `data`) alive, without allocating a control block.
+  template <class U>
+  static LockedBufferSpan Aliasing(const std::shared_ptr<U>& owner, T* data,
+                                   size_t count) noexcept {
+    return LockedBufferSpan(owner, data, count);
+  }
+
+  static LockedBufferSpan Empty() noexcept { return Unowned(nullptr, 0); }
 
   // Casts the span to a specific type.
   template <class U>
@@ -118,7 +131,13 @@ class LockedBufferSpan {
 // The main interface for buffers.
 class Buffer {
  public:
+  Buffer() : id_(NextBufferId()) {}
   virtual ~Buffer() = default;
+
+  // Returns a process-unique monotonic identifier for this `Buffer` instance
+  // (never reused after destruction), allowing caches to key on buffer identity
+  // without raw-pointer ABA hazards.
+  uint64_t id() const { return id_; }
 
   // Returns the type identifier of the buffer.
   //
@@ -168,6 +187,73 @@ class Buffer {
     return LockedBufferSpan<std::byte>::Empty();
   }
 
+  // Lazy unpack / repack / evict lifecycle hooks:
+  //
+  // Large quantized weights (such as mmap-backed GGUF matrices or deferred
+  // fused weight concatenations) can stay unmaterialized until a backend needs
+  // CPU bytes. Backends that repack weights into their own packed layout or
+  // GPU storage can:
+  //   1. Hash immutable backing bytes without unpacking via
+  //      `HashDeterministicContent` (when `HasDeterministicRawHash()` is true).
+  //   2. Stream quantized payload + scales/zero-points directly into
+  //      fused/permuted destination buffers via `TryUnpackQuantizedInto`
+  //      without allocating a full intermediate host buffer.
+  //   3. Decode individual 2-D embedding rows on demand via `TryReadRowAsFp32`.
+  //   4. Evict materialized host RAM (and advise `MADV_DONTNEED` on mmap pages)
+  //      via `ReleaseMaterializedData` once the backend finishes repacking.
+  //
+  // Returns false when backed by an unmaterialized lazy source that has not
+  // yet allocated host CPU storage.
+  virtual bool IsMaterialized() const { return true; }
+
+  // Returns true when `HashDeterministicContent` hashes an immutable raw
+  // representation identically whether or not the buffer is materialized,
+  // allowing weight caches to key on raw backing bytes without unpacking.
+  virtual bool HasDeterministicRawHash() const { return false; }
+
+  // Mixes deterministic raw content bytes into `state` via `mix_fn` without
+  // materializing unpacked CPU buffers.
+  virtual void HashDeterministicContent(void (* /*mix_fn*/)(uint64_t*,
+                                                            const std::byte*,
+                                                            size_t),
+                                        uint64_t* /*state*/) const {}
+
+  // Decodes a single 2-D row (e.g. an embedding lookup row) directly into
+  // `out` as FP32 without materializing the full matrix when supported by the
+  // underlying lazy buffer.
+  virtual bool TryReadRowAsFp32(int /*row*/, absl::Span<float> /*out*/) const {
+    return false;
+  }
+
+  // Streams a lazy quantized matrix directly into caller-provided buffers
+  // (`dst`, `scales_dst`, and optional `float_zps_dst`)—for example when
+  // constructing fused or permuted weights—without allocating an intermediate
+  // materialized `OwningCpuBuffer`.
+  virtual bool TryUnpackQuantizedInto(
+      absl::Span<std::byte> /*dst*/, absl::Span<float> /*scales_dst*/,
+      absl::Span<float> /*float_zps_dst*/) const {
+    return false;
+  }
+
+  // Releases materialized host memory (and advises the OS via `MADV_DONTNEED`
+  // where applicable) once a backend has repacked the weight, provided the
+  // buffer can be deterministically re-materialized on demand. No-op for eager
+  // caller-owned CPU buffers.
+  virtual void ReleaseMaterializedData() {}
+
+  // Appends all underlying constituent `Buffer`s owned by a composite lazy
+  // buffer (e.g. `LazyConcatBuffer`, `LazyPermutedBlockwiseBuffer`) so callers
+  // performing buffer usage analysis or concurrent eviction can account for
+  // shared parts. No-op for leaf buffers.
+  virtual void AppendConstituentBuffers(
+      std::vector<const Buffer*>* /*out*/) const {}
+
+  // Returns true when the buffer owns its immutable storage or
+  // deterministically materializes from an immutable backing store, making it
+  // safe for derived weight-concatenation caches to key entries by buffer
+  // identity (`weak_ptr<Buffer>`).
+  virtual bool SupportsConcatMemoization() const { return false; }
+
   // Tries to cast the buffer to the given type T.
   template <typename T>
   absl::StatusOr<T&> As() {
@@ -185,6 +271,30 @@ class Buffer {
     }
     return absl::InvalidArgumentError("Wrong buffer type.");
   }
+
+ protected:
+  Buffer(const Buffer&) : id_(NextBufferId()) {}
+  Buffer(Buffer&&) noexcept : id_(NextBufferId()) {}
+  Buffer& operator=(const Buffer& other) {
+    if (this != &other) {
+      id_ = NextBufferId();
+    }
+    return *this;
+  }
+  Buffer& operator=(Buffer&& other) noexcept {
+    if (this != &other) {
+      id_ = NextBufferId();
+    }
+    return *this;
+  }
+
+ private:
+  static uint64_t NextBufferId() {
+    static std::atomic<uint64_t> next_id{1};
+    return next_id.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  uint64_t id_;
 };
 
 // Provides a view to constant data.
@@ -233,7 +343,13 @@ class SpanCpuBuffer : public Buffer {
   //
   // Note: For CPU buffers, (un)locking is a no-op.
   LockedBufferSpan<const std::byte> Lock() override {
-    return {data_, [](const std::byte*) {}, bytes_};
+    return LockedBufferSpan<const std::byte>::Unowned(data_, bytes_);
+  }
+
+  // Rebinds this view to `bytes` bytes at `data` without reallocating.
+  void ResetSpan(const std::byte* data, size_t bytes) noexcept {
+    data_ = const_cast<std::byte*>(data);
+    bytes_ = bytes;
   }
 
   // Because we know that a CPU buffer is always accessible, we can provide
@@ -275,6 +391,10 @@ class MutableSpanCpuBuffer : public SpanCpuBuffer {
   template <class T, size_t N>
   explicit MutableSpanCpuBuffer(const T (&arr)[N]) = delete;
 
+  // Don't rebind a mutable span buffer to constant data either; use
+  // `ResetMutableSpan()`.
+  void ResetSpan(const std::byte* data, size_t bytes) = delete;
+
   // Returns the type id for this class.
   static internal::TypeId TypeId() {
     return internal::TypeId::Get<MutableSpanCpuBuffer>();
@@ -293,7 +413,13 @@ class MutableSpanCpuBuffer : public SpanCpuBuffer {
   //
   // Note: For CPU buffers, (un)locking is a no-op.
   LockedBufferSpan<std::byte> LockMutable() override {
-    return {data_, [](std::byte*) {}, bytes_};
+    return LockedBufferSpan<std::byte>::Unowned(data_, bytes_);
+  }
+
+  // Rebinds this view to `bytes` mutable bytes at `data` without reallocating.
+  void ResetMutableSpan(std::byte* data, size_t bytes) noexcept {
+    data_ = data;
+    bytes_ = bytes;
   }
 
   // Because we know that a CPU buffer is always accessible, we can provide
@@ -358,8 +484,11 @@ class OwningCpuBuffer : public Buffer {
       : data_(std::move(other.data_)), bytes_(std::exchange(other.bytes_, 0)) {}
 
   OwningCpuBuffer& operator=(OwningCpuBuffer&& other) {
-    data_ = std::move(other.data_);
-    bytes_ = std::exchange(other.bytes_, 0);
+    if (this != &other) {
+      Buffer::operator=(std::move(other));
+      data_ = std::move(other.data_);
+      bytes_ = std::exchange(other.bytes_, 0);
+    }
     return *this;
   }
 
@@ -380,15 +509,18 @@ class OwningCpuBuffer : public Buffer {
   // Locks the buffer so that it's accessible from the CPU and returns an RAII
   // object that allows reading the data.
   LockedBufferSpan<const std::byte> Lock() override {
-    return {data(), [d = data_](const std::byte*) mutable { d.reset(); },
-            size()};
+    return LockedBufferSpan<const std::byte>::Aliasing(data_, data(), size());
   }
 
   // Locks the buffer so that it's accessible from the CPU and returns an RAII
   // object that allows reading and writing the data.
   LockedBufferSpan<std::byte> LockMutable() override {
-    return {data(), [d = data_](std::byte*) mutable { d.reset(); }, size()};
+    return LockedBufferSpan<std::byte>::Aliasing(data_, data(), size());
   }
+
+  // Owning buffers hold dedicated, stable storage whose lifetime is tied to
+  // this instance, so weight concatenation caches can safely key on them.
+  bool SupportsConcatMemoization() const override { return true; }
 
   template <class T, class = std::enable_if_t<std::is_const_v<T>>>
   absl::Span<T> Span() const {
@@ -460,8 +592,10 @@ class OwningCpuBuffer : public Buffer {
 
   template <Type type>
   static std::shared_ptr<OwningCpuBuffer> Allocate(std::vector<int32_t> shape) {
-    return Allocate<type>(
-        std::accumulate(shape.begin(), shape.end(), 1, std::multiplies<>()));
+    // `std::accumulate` deduces its accumulator type from `init`; `size_t{1}`
+    // prevents 32-bit overflow when the product of `shape` exceeds 2^31 - 1.
+    return Allocate<type>(std::accumulate(shape.begin(), shape.end(), size_t{1},
+                                          std::multiplies<>()));
   }
 
   static std::shared_ptr<OwningCpuBuffer> AllocateAs(Type type, size_t count) {
@@ -558,19 +692,18 @@ class OwningCpuBuffer : public Buffer {
                                       std::forward<F>(transform));
   }
 
-  // Allocates an array with an alignment of `kBufferAlignment`.
+  // Allocations at or above this size use anonymous OS virtual memory (`mmap`
+  // on POSIX, `VirtualAlloc` on Windows) so freeing large transient weight or
+  // staging buffers returns physical pages to the OS immediately instead of
+  // sitting in delayed allocator purge caches.
+  static constexpr size_t kMmapAllocationThresholdBytes = 256 * 1024;
+
+  // Allocates an array with an alignment of `kCpuBufferAlignment`.
   //
   // Note: This is different from `std::aligned_alloc` because it doesn't
-  // require the array size to be a multiple of the alignment.
-  //
-  // To do so we allocate a bigger buffer than requested, get the first
-  // aligned address in it and prepend the offset to the real allocation.
-  //
-  // ```
-  // [data    ][off][aligned_data... ]
-  //                ↑
-  //      This pointer is returned.
-  // ```
+  // require the array size to be a multiple of the alignment. Buffers of at
+  // least `kMmapAllocationThresholdBytes` use anonymous virtual memory so
+  // `AlignedFree` returns their pages immediately to the OS.
   static CustomAllocPtr AlignedAlloc(size_t bytes);
 
   // Frees an array allocated with `AlignedAlloc`.

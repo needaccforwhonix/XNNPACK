@@ -11,11 +11,13 @@
 // front.
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -361,6 +363,368 @@ TEST_F(LoopFusionTest, SplitDimOutputIsAliased) {
     ASSERT_EQ(out.data()[i], -in.data()[i]) << i;
   }
   EXPECT_EQ(max_allocation_size_, 0);
+}
+
+TEST_F(LoopFusionTest, TransposedInputAFusesWithStaticBDot) {
+  const size_t M = 1024, K = 64, N = 1024;
+  Tensor<float> b({K, N});
+  b.fill(1.0f);
+
+  const uint32_t a_id = 0;
+  const uint32_t b_id = 1;
+  const uint32_t out_id = 2;
+  uint32_t a_t_id = YNN_INVALID_VALUE_ID;
+  SubgraphBuilder subgraph(3);
+  subgraph.AddInput(type_of<float>(), TensorShape(2), a_id)
+      .AddTensor(b, b_id)
+      .AddOutput(type_of<float>(), TensorShape(2), out_id)
+      .AddTensor(type_of<float>(), TensorShape(2), a_t_id)
+      .AddTranspose({1, 0}, a_id, a_t_id)
+      .AddDot(1, a_t_id, b_id, YNN_INVALID_VALUE_ID, out_id);
+
+  MakeRuntime(subgraph.GetSubgraph());
+
+  Tensor<float> a({K, M});
+  Tensor<float> out({M, N});
+  a.fill(1.0f);
+  ReshapeExternalTensor(a_id, {K, M}, a.data());
+  SetupExternalTensor(out_id, out.data());
+  RunPipeline();
+  EXPECT_LT(max_allocation_size_, a.size_bytes());
+  for (size_t i = 0; i < M; ++i) {
+    for (size_t j = 0; j < N; ++j) {
+      ASSERT_EQ(out({i, j}), K) << i << " " << j;
+    }
+  }
+}
+
+TEST_F(LoopFusionTest, TransposedInputANotRecomputedAcrossN) {
+  const size_t M = 256, K = 64, N = 1024;
+  const uint32_t a_id = 0;
+  const uint32_t b_id = 1;
+  const uint32_t out_id = 2;
+  uint32_t a_t_id = YNN_INVALID_VALUE_ID;
+  SubgraphBuilder subgraph(3);
+  subgraph.AddInput(type_of<float>(), TensorShape(2), a_id)
+      .AddInput(type_of<float>(), TensorShape(2), b_id)
+      .AddOutput(type_of<float>(), TensorShape(2), out_id)
+      .AddTensor(type_of<float>(), TensorShape(2), a_t_id)
+      .AddTranspose({1, 0}, a_id, a_t_id)
+      .AddDot(1, a_t_id, b_id, YNN_INVALID_VALUE_ID, out_id);
+
+  TestScheduler scheduler(3);
+  Runtime runtime(subgraph.GetSubgraph(), &scheduler,
+                  YNN_FLAG_ENABLE_SLINKY_TRACE);
+
+  std::atomic<size_t> transpose_calls = 0;
+  runtime.get()->eval_config.trace_begin =
+      [&](const char* name) -> slinky::index_t {
+    if (name != nullptr) {
+      const std::string_view name_view = name;
+      if (name_view == "transpose" || name_view == "transpose_a") {
+        ++transpose_calls;
+      }
+    }
+    return 0;
+  };
+
+  Tensor<float> a({K, M});
+  Tensor<float> b({K, N});
+  Tensor<float> out({M, N});
+  a.fill(1.0f);
+  b.fill(1.0f);
+  runtime.ReshapeExternalTensor({K, M}, a.data(), a_id)
+      .ReshapeExternalTensor({K, N}, b.data(), b_id)
+      .ReshapeRuntime()
+      .SetupExternalTensor(out.data(), out_id)
+      .InvokeRuntime();
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+  EXPECT_GT(transpose_calls, 0);
+  EXPECT_LE(transpose_calls, M / 16);
+  for (size_t i = 0; i < M; ++i) {
+    for (size_t j = 0; j < N; ++j) {
+      ASSERT_EQ(out({i, j}), K) << i << " " << j;
+    }
+  }
+}
+
+// `make_stack` erases the stacked dimension from `func::output::dims` while
+// slicing it via `output_slice`. `infer_source_regions` must map the remaining
+// output dims to their physical buffer dimensions so producers feeding `stack`
+// still fuse into downstream consumer loops along the non-stacked dimensions.
+TEST_F(LoopFusionTest, StackProducersFuseWithConsumer) {
+  const size_t M = 1024, N = 256;
+  const uint32_t in0_id = 0;
+  const uint32_t in1_id = 1;
+  const uint32_t out_id = 2;
+  uint32_t neg0_id = YNN_INVALID_VALUE_ID;
+  uint32_t neg1_id = YNN_INVALID_VALUE_ID;
+  uint32_t stacked_id = YNN_INVALID_VALUE_ID;
+
+  SubgraphBuilder subgraph(3);
+  subgraph.AddInput(type_of<float>(), TensorShape(2), in0_id)
+      .AddInput(type_of<float>(), TensorShape(2), in1_id)
+      .AddOutput(type_of<float>(), TensorShape(3), out_id)
+      .AddTensor(type_of<float>(), TensorShape(2), neg0_id)
+      .AddTensor(type_of<float>(), TensorShape(2), neg1_id)
+      .AddTensor(type_of<float>(), TensorShape(3), stacked_id)
+      .AddUnary(ynn_unary_negate, in0_id, neg0_id)
+      .AddUnary(ynn_unary_negate, in1_id, neg1_id)
+      .AddStack(/*axis=*/2, {neg0_id, neg1_id}, stacked_id)
+      .AddUnary(ynn_unary_abs, stacked_id, out_id);
+
+  MakeRuntime(subgraph.GetSubgraph());
+
+  Tensor<float> in0({M, N});
+  Tensor<float> in1({M, N});
+  Tensor<float> out({M, N, 2});
+  in0.fill(-2.0f);
+  in1.fill(-3.0f);
+  ReshapeExternalTensor(in0_id, {M, N}, in0.data());
+  ReshapeExternalTensor(in1_id, {M, N}, in1.data());
+  SetupExternalTensor(out_id, out.data());
+  RunPipeline();
+  EXPECT_LT(max_allocation_size_, in0.size_bytes());
+  for (size_t i = 0; i < M; ++i) {
+    for (size_t j = 0; j < N; ++j) {
+      ASSERT_EQ(out({i, j, 0}), 2.0f);
+      ASSERT_EQ(out({i, j, 1}), 3.0f);
+    }
+  }
+}
+
+// A dot producing an external output must run at the root rather than fusing
+// into a downstream consumer's loop, and must not mark that consumer loop's
+// step as required on the way there.
+TEST_F(LoopFusionTest, ExternalOutputProducerDoesNotConstrainConsumerLoop) {
+  const size_t M = 256, K = 64, N = 256;
+  const uint32_t a_id = 0;
+  const uint32_t b_id = 1;
+  const uint32_t dot_out_id = 2;
+  const uint32_t neg_out_id = 3;
+
+  SubgraphBuilder subgraph(4);
+  subgraph.AddInput(type_of<float>(), TensorShape(2), a_id)
+      .AddInput(type_of<float>(), TensorShape(2), b_id)
+      .AddOutput(type_of<float>(), TensorShape(2), dot_out_id)
+      .AddOutput(type_of<float>(), TensorShape(2), neg_out_id)
+      .AddDot(1, a_id, b_id, YNN_INVALID_VALUE_ID, dot_out_id)
+      .AddUnary(ynn_unary_negate, dot_out_id, neg_out_id);
+
+  Runtime runtime(subgraph.GetSubgraph(), /*scheduler=*/nullptr,
+                  YNN_FLAG_ENABLE_SLINKY_TRACE);
+
+  std::atomic<size_t> negate_calls = 0;
+  runtime.get()->eval_config.trace_begin =
+      [&](const char* name) -> slinky::index_t {
+    if (name != nullptr && std::string_view(name) == "negate") {
+      ++negate_calls;
+    }
+    return 0;
+  };
+
+  Tensor<float> a({M, K});
+  Tensor<float> b({K, N});
+  Tensor<float> dot_out({M, N});
+  Tensor<float> neg_out({M, N});
+  a.fill(1.0f);
+  b.fill(1.0f);
+  runtime.ReshapeExternalTensor({M, K}, a.data(), a_id)
+      .ReshapeExternalTensor({K, N}, b.data(), b_id)
+      .ReshapeRuntime()
+      .SetupExternalTensor(dot_out.data(), dot_out_id)
+      .SetupExternalTensor(neg_out.data(), neg_out_id)
+      .InvokeRuntime();
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+  EXPECT_EQ(negate_calls, 1);
+  for (size_t i = 0; i < M; ++i) {
+    for (size_t j = 0; j < N; ++j) {
+      ASSERT_EQ(dot_out({i, j}), K) << i << " " << j;
+      ASSERT_EQ(neg_out({i, j}), -static_cast<float>(K)) << i << " " << j;
+    }
+  }
+}
+
+// Chained dots with a large inner reduction (`Q @ K^T -> softmax -> P @ V`,
+// head = 512): `Q @ K^T` puts `n` (required, packed) before `m` (preferred),
+// while `P @ V` puts `m` outer. Using `step_priority::preferred` on `m` allows
+// `Q @ K^T` and softmax to fuse into `P @ V`'s `m` tiles rather than
+// materializing the full `[seq, seq]` scores/probs matrix.
+TEST_F(LoopFusionTest, AttentionFusesWithStepPriority) {
+  const size_t seq = 1024, head = 512;
+  const uint32_t q_id = 0, k_id = 1, v_id = 2, out_id = 3;
+
+  SubgraphBuilder subgraph(4);
+  subgraph.AddInput(type_of<float>(), {1, 1, seq, head}, q_id)
+      .AddInput(type_of<float>(), {1, 1, seq, head}, k_id)
+      .AddInput(type_of<float>(), {1, 1, seq, head}, v_id)
+      .AddOutput(type_of<float>(), {1, 1, seq, head}, out_id);
+
+  ynn_subgraph_t g = subgraph.GetSubgraph();
+  const int32_t kt_perm[] = {0, 1, 3, 2};
+  uint32_t kt_id = YNN_INVALID_VALUE_ID;
+  ASSERT_EQ(ynn_define_static_transpose(g, 4, kt_perm, k_id, &kt_id, 0),
+            ynn_status_success);
+  uint32_t scores_id = YNN_INVALID_VALUE_ID;
+  ASSERT_EQ(
+      ynn_define_dot(g, 1, q_id, kt_id, YNN_INVALID_VALUE_ID, &scores_id, 0),
+      ynn_status_success);
+  const int32_t last_axis[] = {-1};
+  uint32_t max_id = YNN_INVALID_VALUE_ID;
+  ASSERT_EQ(
+      ynn_define_reduce(g, ynn_reduce_max, 1, last_axis, scores_id,
+                        YNN_INVALID_VALUE_ID, &max_id, YNN_NODE_FLAG_KEEP_DIMS),
+      ynn_status_success);
+  uint32_t sub_id = YNN_INVALID_VALUE_ID;
+  ASSERT_EQ(
+      ynn_define_binary(g, ynn_binary_subtract, scores_id, max_id, &sub_id, 0),
+      ynn_status_success);
+  uint32_t exp_id = YNN_INVALID_VALUE_ID;
+  ASSERT_EQ(ynn_define_unary(g, ynn_unary_exp, sub_id, &exp_id, 0),
+            ynn_status_success);
+  uint32_t sum_id = YNN_INVALID_VALUE_ID;
+  ASSERT_EQ(
+      ynn_define_reduce(g, ynn_reduce_sum, 1, last_axis, exp_id,
+                        YNN_INVALID_VALUE_ID, &sum_id, YNN_NODE_FLAG_KEEP_DIMS),
+      ynn_status_success);
+  uint32_t probs_id = YNN_INVALID_VALUE_ID;
+  ASSERT_EQ(
+      ynn_define_binary(g, ynn_binary_divide, exp_id, sum_id, &probs_id, 0),
+      ynn_status_success);
+  uint32_t o_id = out_id;
+  ASSERT_EQ(ynn_define_dot(g, 1, probs_id, v_id, YNN_INVALID_VALUE_ID, &o_id,
+                           /*flags=*/0),
+            ynn_status_success);
+
+  MakeRuntime(g);
+
+  Tensor<float> q({1, 1, seq, head});
+  Tensor<float> k({1, 1, seq, head});
+  Tensor<float> v({1, 1, seq, head});
+  Tensor<float> out({1, 1, seq, head});
+  q.fill(0.01f);
+  k.fill(0.01f);
+  for (size_t i = 0; i < seq; ++i) {
+    for (size_t d = 0; d < head; ++d) {
+      v({0, 0, i, d}) = static_cast<float>(i);
+    }
+  }
+  SetupExternalTensor(q_id, q.data());
+  SetupExternalTensor(k_id, k.data());
+  SetupExternalTensor(v_id, v.data());
+  SetupExternalTensor(out_id, out.data());
+  RunPipeline();
+
+  EXPECT_LT(max_allocation_size_, seq * seq * sizeof(float));
+  const float expected = 0.5f * static_cast<float>(seq - 1);
+  for (size_t i : {size_t{0}, size_t{63}, size_t{512}, seq - 1}) {
+    ASSERT_NEAR(out({0, 0, i, 0}), expected, 1e-2f) << i;
+  }
+}
+
+// Chained FFN dots (`up` -> elementwise -> `down`) share `m` with
+// `step_priority::preferred`. Reconciling `preferred + preferred` with `max`
+// keeps `up`'s larger `m` tile instead of collapsing to `down`'s smaller
+// L2-limited `m` tile and re-streaming `up`'s static weights.
+TEST_F(LoopFusionTest, ChainedFfnDotsKeepLargerPreferredStep) {
+  const size_t m = 128, d_in = 64, hidden = 6144, d_out = 256;
+  const uint32_t x_id = 0, out_id = 1, w_up_id = 2, w_down_id = 3;
+  uint32_t up_id = YNN_INVALID_VALUE_ID;
+  uint32_t act_id = YNN_INVALID_VALUE_ID;
+
+  Tensor<float> w_up({d_in, hidden});
+  Tensor<float> w_down({hidden, d_out});
+  w_up.fill(0.01f);
+  w_down.fill(0.01f);
+
+  SubgraphBuilder subgraph(4);
+  subgraph.AddInput(type_of<float>(), {m, d_in}, x_id)
+      .AddOutput(type_of<float>(), {m, d_out}, out_id)
+      .AddTensor(w_up, w_up_id)
+      .AddTensor(w_down, w_down_id)
+      .AddTensor(type_of<float>(), {m, hidden}, up_id)
+      .AddTensor(type_of<float>(), {m, hidden}, act_id);
+  subgraph.AddDot(1, x_id, w_up_id, YNN_INVALID_VALUE_ID, up_id)
+      .AddUnary(ynn_unary_negate, up_id, act_id)
+      .AddDot(1, act_id, w_down_id, YNN_INVALID_VALUE_ID, out_id);
+
+  MakeRuntime(subgraph.GetSubgraph());
+
+  Tensor<float> x({m, d_in});
+  Tensor<float> out({m, d_out});
+  x.fill(1.0f);
+  SetupExternalTensor(x_id, x.data());
+  SetupExternalTensor(out_id, out.data());
+  RunPipeline();
+
+  // `down` wants a small L2-limited `m` tile (16) while `up` wants a larger
+  // `m` tile (>= 64) to amortize its static weights; the reconciled loop must
+  // keep the larger tile rather than collapsing to 16 rows.
+  EXPECT_GE(max_allocation_size_, 64 * hidden * sizeof(float));
+  const float expected = -static_cast<float>(d_in) * 0.01f * hidden * 0.01f;
+  ASSERT_NEAR(out({0, 0}), expected, 1e-2f);
+  ASSERT_NEAR(out({m - 1, d_out - 1}), expected, 1e-2f);
+}
+
+// When a downstream `down` dot splits its large reduction `k`, an upstream `up`
+// dot with static weights (`m` preferred outer, `n` required inner, large `k`)
+// must not reorder `n` ahead of `m` to fuse into `down`'s serial `k` loop and
+// shrink `down`'s `k` step to `up`'s `block_n`.
+TEST_F(LoopFusionTest, SplitKDownDotDoesNotFuseUpNIntoSerialK) {
+  const size_t m = 128, d_in = 320, hidden = 8192, d_out = 64;
+  const uint32_t x_id = 0, out_id = 1, w_up_id = 2, w_down_id = 3;
+  uint32_t up_id = YNN_INVALID_VALUE_ID;
+  uint32_t act_id = YNN_INVALID_VALUE_ID;
+
+  Tensor<float> w_up({d_in, hidden});
+  Tensor<float> w_down({hidden, d_out});
+  w_up.fill(0.01f);
+  w_down.fill(0.01f);
+
+  SubgraphBuilder subgraph(4);
+  subgraph.AddInput(type_of<float>(), {m, d_in}, x_id)
+      .AddOutput(type_of<float>(), {m, d_out}, out_id)
+      .AddTensor(w_up, w_up_id)
+      .AddTensor(w_down, w_down_id)
+      .AddTensor(type_of<float>(), {m, hidden}, up_id)
+      .AddTensor(type_of<float>(), {m, hidden}, act_id);
+  subgraph.AddDot(1, x_id, w_up_id, YNN_INVALID_VALUE_ID, up_id)
+      .AddUnary(ynn_unary_negate, up_id, act_id)
+      .AddDot(1, act_id, w_down_id, YNN_INVALID_VALUE_ID, out_id);
+
+  TestScheduler scheduler(3);
+  Runtime runtime(subgraph.GetSubgraph(), &scheduler,
+                  YNN_FLAG_ENABLE_SLINKY_TRACE);
+
+  std::atomic<size_t> k_iters = 0;
+  runtime.get()->eval_config.trace_begin =
+      [&](const char* name) -> slinky::index_t {
+    if (name != nullptr) {
+      const std::string_view sv(name);
+      if (sv.find("loop k") != std::string_view::npos &&
+          sv.find("iteration") != std::string_view::npos) {
+        ++k_iters;
+      }
+    }
+    return 0;
+  };
+
+  Tensor<float> x({m, d_in});
+  Tensor<float> out({m, d_out});
+  x.fill(1.0f);
+  runtime.SetupExternalTensor(x.data(), x_id)
+      .SetupExternalTensor(out.data(), out_id)
+      .ReshapeRuntime()
+      .InvokeRuntime();
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+
+  // `down`'s `k` loop runs ~2 iterations (`8192 / 4096`), not 128 (`8192 /
+  // 64`).
+  EXPECT_GT(k_iters.load(), 0u);
+  EXPECT_LE(k_iters.load(), 16u);
+  const float expected = -static_cast<float>(d_in) * 0.01f * hidden * 0.01f;
+  ASSERT_NEAR(out({0, 0}), expected, 1e-1f);
+  ASSERT_NEAR(out({m - 1, d_out - 1}), expected, 1e-1f);
 }
 
 }  // namespace

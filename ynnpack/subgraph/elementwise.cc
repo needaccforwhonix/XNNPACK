@@ -135,11 +135,12 @@ auto make_dequantize_dot_impl(dequantize_dot_kernel_fn kernel,
     using slinky::index_t;
 
     index_t n_extent = 1;
-    // These are intentionally left uninitialized, if the extent is 1 they
-    // should be unused.
-    index_t b_offset_n_stride, b_scale_n_stride, offset_n_stride;
-    if (is_contiguous(dot, 0, dot.elem_size) &&
-        is_broadcast(a_offset, 0) && is_broadcast(a_scale, 0)) {
+    index_t b_offset_n_stride = 0;
+    index_t b_scale_n_stride = 0;
+    index_t offset_n_stride = 0;
+    if (same_bounds(output.dim(0), dot.dim(0)) &&
+        is_contiguous(dot, 0, dot.elem_size) && is_broadcast(a_offset, 0) &&
+        is_broadcast(a_scale, 0)) {
       const slinky::dim& n = slice_dim0(output);
       assert(is_contiguous(n, output.elem_size));
       const slinky::in_bounds n_min{n.min()};
@@ -154,9 +155,10 @@ auto make_dequantize_dot_impl(dequantize_dot_kernel_fn kernel,
     }
 
     index_t m_extent = 1;
-    // These are intentionally left uninitialized, if the extent is 1 they
-    // should be unused.
-    index_t m_stride, dot_m_stride, a_offset_m_stride, a_scale_m_stride;
+    index_t m_stride = 0;
+    index_t dot_m_stride = 0;
+    index_t a_offset_m_stride = 0;
+    index_t a_scale_m_stride = 0;
     if (is_broadcast(b_offset, 0) && is_broadcast(b_scale, 0) &&
         is_broadcast(offset, 0)) {
       const slinky::dim& m = slice_dim0(output);
@@ -226,10 +228,7 @@ ynn_status create_unary(const ynn_node& node, ynn_runtime& runtime,
   auto sched = runtime.make_schedule(
       dims, x.physical_extents(), x.buffer->elem_size());
 
-  func.user_data() = sched.get();
-  runtime.scheduling_info_storage.push_back(std::move(sched));
-
-  runtime.funcs.push_back(std::move(func));
+  runtime.funcs.push_back({std::move(func), std::move(sched)});
   return ynn_status_success;
 }
 
@@ -266,9 +265,7 @@ ynn_status create_binary(const ynn_node& node, ynn_runtime& runtime,
 
   auto sched =
       runtime.make_schedule(dims, x.physical_extents(), x.buffer->elem_size());
-  func.user_data() = sched.get();
-  runtime.scheduling_info_storage.push_back(std::move(sched));
-  runtime.funcs.push_back(std::move(func));
+  runtime.funcs.push_back({std::move(func), std::move(sched)});
 
   return ynn_status_success;
 }
@@ -312,9 +309,7 @@ ynn_status create_ternary(const ynn_node& node, ynn_runtime& runtime,
 
   auto sched =
       runtime.make_schedule(dims, x.physical_extents(), x.buffer->elem_size());
-  func.user_data() = sched.get();
-  runtime.scheduling_info_storage.push_back(std::move(sched));
-  runtime.funcs.push_back(std::move(func));
+  runtime.funcs.push_back({std::move(func), std::move(sched)});
 
   return ynn_status_success;
 }
@@ -386,16 +381,15 @@ bool define_dequantize_dot(ynn_subgraph& subgraph, ynn_node& node,
     return false;
   }
 
-  const ynn_value& dot = subgraph.value(dot_id);
   ynn_value& output = subgraph.get_output_value(&output_id, output_type);
-
-  // Propagate shape from dot.
-  output.extents = dot.extents;
+  output.extents.clear();
 
   node.inputs = {dot_id,     a_offset_id, b_offset_id,
                  a_scale_id, b_scale_id,  offset_id};
   node.outputs = {output_id};
   node.op = ynn_node::dequantize_dot{params};
+  node.checks.clear();
+  infer_shape(node, subgraph);
 
   node.create = [](const ynn_node& node, ynn_runtime& runtime) {
     const ynn_node::dequantize_dot& op =
@@ -415,29 +409,27 @@ bool define_dequantize_dot(ynn_subgraph& subgraph, ynn_node& node,
 
     std::vector<slinky::var> dims = runtime.globals.make_dims(output.rank());
 
-    slinky::box_expr bounds;
-    for (size_t i = 0; i < dims.size(); ++i) {
-      bounds.push_back(slinky::point(dims[i]));
-    }
+    auto make_bounds = [&](const ynn_runtime_value& v) {
+      slinky::box_expr b = make_elementwise_bounds(dims, v.physical_extents());
+      b.resize(v.rank(), slinky::point(0));
+      return b;
+    };
 
     slinky::call_stmt::attributes attrs;
     attrs.name = "dequantize_dot";
     attrs.allow_in_place = compute_allow_in_place(node, *runtime.subgraph);
     auto func = slinky::func::make(make_dequantize_dot_impl(kernel, op.params),
-                                   {{dot.buffer, bounds},
-                                    {a_offset.buffer, bounds},
-                                    {b_offset.buffer, bounds},
-                                    {a_scale.buffer, bounds},
-                                    {b_scale.buffer, bounds},
-                                    {offset.buffer, bounds}},
+                                   {{dot.buffer, make_bounds(dot)},
+                                    {a_offset.buffer, make_bounds(a_offset)},
+                                    {b_offset.buffer, make_bounds(b_offset)},
+                                    {a_scale.buffer, make_bounds(a_scale)},
+                                    {b_scale.buffer, make_bounds(b_scale)},
+                                    {offset.buffer, make_bounds(offset)}},
                                    {{output.buffer, dims}}, std::move(attrs));
 
     auto sched = runtime.make_schedule(dims, output.physical_extents(),
                                        output.buffer->elem_size());
-    func.user_data() = sched.get();
-    runtime.scheduling_info_storage.push_back(std::move(sched));
-
-    runtime.funcs.push_back(std::move(func));
+    runtime.funcs.push_back({std::move(func), std::move(sched)});
     return ynn_status_success;
   };
   return true;
@@ -636,8 +628,13 @@ ynn_status ynn_define_quantize(ynn_subgraph_t subgraph, uint32_t input_id,
 
   ternary_op op = x.type == ynn_type_int8 ? ternary_op::quantize_int8
                                           : ternary_op::quantize_uint8;
+  const uint32_t required_ternary_flags =
+      (subgraph->flags & YNN_FLAG_CONSISTENT_ARITHMETIC)
+          ? ternary_flag::consistent_arithmetic
+          : 0;
   ternary_kernel_fn kernel =
-      get_ternary_kernel(op, a.type, ynn_type_fp32, ynn_type_int32, x.type);
+      get_ternary_kernel(op, a.type, ynn_type_fp32, ynn_type_int32, x.type,
+                         required_ternary_flags);
   if (!kernel && a.type != ynn_type_fp32) {
     YNN_LOG_DEBUG() << "No ternary kernel for operator " << op
                     << ", input type " << a.type << " and output type "
@@ -645,7 +642,7 @@ ynn_status ynn_define_quantize(ynn_subgraph_t subgraph, uint32_t input_id,
 
     // Try converting a to fp32 first.
     kernel = get_ternary_kernel(op, ynn_type_fp32, ynn_type_fp32,
-                                ynn_type_int32, x.type);
+                                ynn_type_int32, x.type, required_ternary_flags);
     assert(kernel);
     uint32_t input_float_id = YNN_INVALID_VALUE_ID;
     ynn_status status = ynn_define_convert(subgraph, input_id, ynn_type_fp32,
@@ -701,10 +698,19 @@ ynn_status ynn_define_dequantize(ynn_subgraph_t subgraph, uint32_t input_id,
   if (scale_id == YNN_INVALID_VALUE_ID) {
     scale_id = subgraph->get_scalar_value_id(1.0f);
   }
+  const uint32_t required_binary_flags =
+      (subgraph->flags & YNN_FLAG_CONSISTENT_ARITHMETIC)
+          ? binary_flag::consistent_arithmetic
+          : 0;
+  const uint32_t required_ternary_flags =
+      (subgraph->flags & YNN_FLAG_CONSISTENT_ARITHMETIC)
+          ? ternary_flag::consistent_arithmetic
+          : 0;
   if (zero_point_id == YNN_INVALID_VALUE_ID) {
     // First try to find a multiply kernel for this.
     binary_kernel_fn kernel =
-        get_binary_kernel(ynn_binary_multiply, a.type, ynn_type_fp32, x.type);
+        get_binary_kernel(ynn_binary_multiply, a.type, ynn_type_fp32, x.type,
+                          required_binary_flags);
     if (kernel) {
       ynn_node node;
       define_binary(*subgraph, node, input_id, scale_id, *output_id,
@@ -715,7 +721,7 @@ ynn_status ynn_define_dequantize(ynn_subgraph_t subgraph, uint32_t input_id,
 
     // Try converting from fp32.
     kernel = get_binary_kernel(ynn_binary_multiply, a.type, ynn_type_fp32,
-                               ynn_type_fp32);
+                               ynn_type_fp32, required_binary_flags);
     if (kernel) {
       uint32_t output_float_id = YNN_INVALID_VALUE_ID;
       ynn_status status = ynn_define_tensor(
@@ -738,8 +744,9 @@ ynn_status ynn_define_dequantize(ynn_subgraph_t subgraph, uint32_t input_id,
     zero_point_id = subgraph->get_scalar_value_id(0);
   }
 
-  ternary_kernel_fn kernel = get_ternary_kernel(
-      ternary_op::dequantize, a.type, ynn_type_int32, ynn_type_fp32, x.type);
+  ternary_kernel_fn kernel =
+      get_ternary_kernel(ternary_op::dequantize, a.type, ynn_type_int32,
+                         ynn_type_fp32, x.type, required_ternary_flags);
 
   if (kernel) {
     ynn_node node;
@@ -753,7 +760,8 @@ ynn_status ynn_define_dequantize(ynn_subgraph_t subgraph, uint32_t input_id,
                     << "; attempting to dequantize to fp32.";
 
     kernel = get_ternary_kernel(ternary_op::dequantize, a.type, ynn_type_int32,
-                                ynn_type_fp32, ynn_type_fp32);
+                                ynn_type_fp32, ynn_type_fp32,
+                                required_ternary_flags);
     assert(kernel);
 
     uint32_t output_float_id = YNN_INVALID_VALUE_ID;
@@ -817,7 +825,16 @@ ynn_status ynn_define_binary(ynn_subgraph_t subgraph, ynn_binary_operator op,
       subgraph->get_output_value(output_id, get_binary_output_type(op, a, b));
 
   // Find the kernel.
-  binary_kernel_fn kernel = get_binary_kernel(op, a.type, b.type, x.type);
+  const uint32_t required_flags =
+      (subgraph->flags & YNN_FLAG_CONSISTENT_ARITHMETIC)
+          ? binary_flag::consistent_arithmetic
+          : 0;
+  binary_kernel_fn kernel =
+      get_binary_kernel(op, a.type, b.type, x.type, required_flags);
+  if (!kernel && required_flags != 0 && a.type == x.type && b.type == x.type &&
+      (x.type == ynn_type_fp32 || x.type == ynn_type_fp64)) {
+    kernel = get_binary_kernel(op, a.type, b.type, x.type);
+  }
   if (!kernel) {
     YNN_LOG_DEBUG() << "No binary kernel for operator " << op
                     << ", input types " << a.type << ", " << b.type

@@ -90,8 +90,6 @@ void xnn_qd8_f32_qc8w_gemm_minmax_ukernel_16x32c4__avx512amx(
 
   const __m512 voutput_min = _mm512_set1_ps(params->scalar.min);
   const __m512 voutput_max = _mm512_set1_ps(params->scalar.max);
-  // XNN_FORCE_REALIZATION(voutput_min);
-  // XNN_FORCE_REALIZATION(voutput_max);
 
   do {
     const __m512i vksum0 = _mm512_load_epi32((const int32_t*) w + 0);
@@ -137,14 +135,12 @@ void xnn_qd8_f32_qc8w_gemm_minmax_ukernel_16x32c4__avx512amx(
       k -= kremainder * sizeof(int8_t);
     }
 
-    // TODO: Instead of processing up to 4 tiles (16x64) consider
-    // quantizing 1 tile at a time (16 registers)
     _tile_stored(0, &res[0][0], 64);
     if XNN_LIKELY(nc > 16) {
       _tile_stored(1, &res[1][0], 64);
     }
 
-    // TODO: Fix msan for AMX
+    // MSan does not instrument AMX _tile_stored; unpoison materialized tile buffer.
     #if defined(__has_feature)
       #if __has_feature(memory_sanitizer)
         __msan_unpoison(res, sizeof(res));

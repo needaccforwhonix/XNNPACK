@@ -30,7 +30,7 @@ TEST(fusion, broadcast_of_static) {
       .AddOutput(ynn_type_fp32, 2, x_id)
       .AddTensor(ynn_type_fp32, {10, 1}, b_id, value)
       .AddTensor(ynn_type_fp32, 2, broadcast_b_id);
-  builder.AddBroadcastLike({0, 1}, b_id, a_id, broadcast_b_id)
+  builder.AddBroadcastLike({1}, b_id, a_id, broadcast_b_id)
       .AddBinary(ynn_binary_min, a_id, broadcast_b_id, x_id);
 
   ynn_subgraph& subgraph = *builder.GetSubgraph();
@@ -59,8 +59,10 @@ TEST(fusion, convert_broadcast_unary) {
   subgraph.fusion();
   subgraph.invalidate_dead_values();
 
-  EXPECT_THAT(ProducerOf(out_id, subgraph),
-              AllOf(IsStaticBroadcast(), InputsAre(broadcast_x_id)));
+  EXPECT_THAT(ProducerOf(out_id, subgraph), IsStaticBroadcast());
+  uint32_t abs_out_id = ProducerOf(out_id, subgraph).inputs[0];
+  EXPECT_THAT(ProducerOf(abs_out_id, subgraph),
+              AllOf(IsUnary(ynn_unary_abs), InputsAre(x_id)));
 }
 
 TEST(fusion, convert_broadcast_binary) {
@@ -319,7 +321,7 @@ TEST(fusion, keep_static_broadcast_from_elementwise_binary) {
               AllOf(IsBinary(ynn_binary_add), InputsInclude(x_id, y_id)));
 }
 
-TEST(fusion, keep_static_broadcast_multiple_consumers) {
+TEST(fusion, static_broadcast_multiple_consumers) {
   const uint32_t x_id = 0;
   const uint32_t y_id = 1;
   const uint32_t out_id = 2;
@@ -342,11 +344,46 @@ TEST(fusion, keep_static_broadcast_multiple_consumers) {
   subgraph.fusion();
   subgraph.invalidate_dead_values();
 
-  // We can't rewrite this because the broadcast has two consumers. We could
-  // improve the rewrite to handle this case.
-  EXPECT_THAT(
-      ProducerOf(out_id, subgraph),
-      AllOf(IsBinary(ynn_binary_add), InputsInclude(broadcast_x_id, y_id)));
+  EXPECT_THAT(ProducerOf(out_id, subgraph), IsStaticBroadcast());
+  uint32_t add_out_id = ProducerOf(out_id, subgraph).inputs[0];
+  EXPECT_THAT(ProducerOf(add_out_id, subgraph),
+              AllOf(IsBinary(ynn_binary_add), InputsInclude(x_id, y_id)));
+
+  EXPECT_THAT(ProducerOf(out2_id, subgraph), IsStaticBroadcast());
+  uint32_t abs_out_id = ProducerOf(out2_id, subgraph).inputs[0];
+  EXPECT_THAT(ProducerOf(abs_out_id, subgraph),
+              AllOf(IsUnary(ynn_unary_abs), InputsAre(x_id)));
+}
+
+TEST(fusion, move_static_broadcast_preserves_other_operand_extents) {
+  const uint32_t x_id = 0;
+  const uint32_t y_id = 1;
+  const uint32_t out_id = 2;
+  SubgraphBuilder builder(3);
+  uint32_t broadcast_x_id = YNN_INVALID_VALUE_ID;
+
+  builder.AddInput(ynn_type_fp32, {1, 1}, x_id)
+      .AddInput(ynn_type_fp32, {1, 10}, y_id)
+      .AddOutput(ynn_type_fp32, {5, 10}, out_id)
+      .AddTensor(ynn_type_fp32, {5, 1}, broadcast_x_id);
+
+  builder.AddStaticBroadcast({5, 0}, x_id, broadcast_x_id)
+      .AddBinary(ynn_binary_add, broadcast_x_id, y_id, out_id);
+
+  ynn_subgraph& subgraph = *builder.GetSubgraph();
+
+  subgraph.fusion();
+  subgraph.invalidate_dead_values();
+
+  EXPECT_THAT(ProducerOf(out_id, subgraph), IsStaticBroadcast());
+  uint32_t add_out_id = ProducerOf(out_id, subgraph).inputs[0];
+  EXPECT_THAT(ProducerOf(add_out_id, subgraph),
+              AllOf(IsBinary(ynn_binary_add), InputsInclude(x_id, y_id)));
+  // The unbroadcasted add output must preserve y's extent (10) in dim 1.
+  const ynn_value& add_out = subgraph.value(add_out_id);
+  ASSERT_EQ(add_out.extents.size(), 2);
+  EXPECT_FALSE(add_out.extents[1].defined());
+  EXPECT_TRUE(slinky::is_constant(add_out.extents[0], 10));
 }
 
 TEST(fusion, move_static_broadcast_to_output_transpose) {
@@ -375,10 +412,10 @@ TEST(fusion, move_static_broadcast_to_output_transpose) {
               AllOf(IsStaticTranspose(), InputsAre(x_id)));
 }
 
-TEST(fusion, do_not_move_broadcast_like_to_output_transpose) {
-  // transpose(broadcast_like(x, y)) should not be rewritten to
-  // broadcast_like(transpose(x), y) when the transpose permutes the broadcasted
-  // dimension, because y is not transposed.
+TEST(fusion, move_broadcast_like_permuted_to_output_transpose) {
+  // transpose(broadcast_like(x, y)) is rewritten to
+  // static_broadcast(transpose(x)) even when the transpose permutes the
+  // broadcasted dimension.
   const uint32_t x_id = 0;
   const uint32_t y_id = 1;
   const uint32_t out_id = 2;
@@ -398,14 +435,15 @@ TEST(fusion, do_not_move_broadcast_like_to_output_transpose) {
   subgraph.fusion();
   subgraph.invalidate_dead_values();
 
-  EXPECT_THAT(ProducerOf(out_id, subgraph), IsStaticTranspose());
-  EXPECT_THAT(ProducerOf(broadcast_x_id, subgraph), IsBroadcastLike());
+  EXPECT_THAT(ProducerOf(out_id, subgraph), IsStaticBroadcast());
+  uint32_t transpose_out_id = ProducerOf(out_id, subgraph).inputs[0];
+  EXPECT_THAT(ProducerOf(transpose_out_id, subgraph),
+              AllOf(IsStaticTranspose(), InputsAre(x_id)));
 }
 
 TEST(fusion, move_broadcast_like_to_output_transpose) {
-  // transpose(broadcast_like(x, y)) should be rewritten to
-  // broadcast_like(transpose(x), y) when the transpose does not permute the
-  // broadcasted dimension.
+  // transpose(broadcast_like(x, y)) is rewritten to
+  // static_broadcast(transpose(x)).
   const uint32_t x_id = 0;
   const uint32_t y_id = 1;
   const uint32_t out_id = 2;
@@ -425,7 +463,7 @@ TEST(fusion, move_broadcast_like_to_output_transpose) {
   subgraph.fusion();
   subgraph.invalidate_dead_values();
 
-  EXPECT_THAT(ProducerOf(out_id, subgraph), IsBroadcastLike());
+  EXPECT_THAT(ProducerOf(out_id, subgraph), IsStaticBroadcast());
   uint32_t transpose_out_id = ProducerOf(out_id, subgraph).inputs[0];
   EXPECT_THAT(ProducerOf(transpose_out_id, subgraph),
               AllOf(IsStaticTranspose(), InputsAre(x_id)));
@@ -451,11 +489,14 @@ TEST(fusion, static_broadcast_1_to_1) {
   subgraph.fusion();
   subgraph.invalidate_dead_values();
 
-  // The no-op broadcast should not become a non-empty static_broadcast.
+  // The no-op broadcast should not become a broadcast that changes the shape.
   for (const auto& node : subgraph.nodes) {
-    if (node.is_valid()) {
-      if (const auto* b = std::get_if<ynn_node::static_broadcast>(&node.op)) {
-        EXPECT_TRUE(b->new_dims.empty());
+    if (node.is_valid() &&
+        std::holds_alternative<ynn_node::static_broadcast>(node.op)) {
+      const ynn_value& input = subgraph.value(node.inputs[0]);
+      const ynn_value& output = subgraph.value(node.outputs[0]);
+      for (size_t d = 0; d < output.extents.size(); ++d) {
+        EXPECT_TRUE(slinky::prove_true(input.extent(d) == output.extent(d)));
       }
     }
   }
@@ -811,10 +852,14 @@ TEST(fusion, move_broadcast_to_output_topological_order) {
   subgraph.fusion();
   subgraph.invalidate_dead_values();
 
-  ASSERT_EQ(subgraph.nodes.size(), 3);
-  EXPECT_THAT(subgraph.nodes[0], IsUnary(ynn_unary_abs));
-  EXPECT_THAT(subgraph.nodes[1], IsBinary(ynn_binary_add));
-  EXPECT_THAT(subgraph.nodes[2], IsStaticBroadcast());
+  std::vector<const ynn_node*> valid_nodes;
+  for (const ynn_node& node : subgraph.nodes) {
+    if (node.is_valid()) valid_nodes.push_back(&node);
+  }
+  ASSERT_EQ(valid_nodes.size(), 3);
+  EXPECT_THAT(*valid_nodes[0], IsUnary(ynn_unary_abs));
+  EXPECT_THAT(*valid_nodes[1], IsBinary(ynn_binary_add));
+  EXPECT_THAT(*valid_nodes[2], IsStaticBroadcast());
 }
 
 TEST(fusion, move_broadcast_to_output_external) {

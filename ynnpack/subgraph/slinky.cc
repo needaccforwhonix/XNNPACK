@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "ynnpack/base/algorithm.h"
+#include "ynnpack/base/base.h"
 #include "ynnpack/base/span.h"
 #include "slinky/base/arithmetic.h"
 #include "slinky/builder/pipeline.h"
@@ -242,7 +244,7 @@ std::vector<slinky::expr> make_split_factors(
 
   auto alignment_of = [&](int d) {
     if (d < alignments.size() && alignments[d].defined()) {
-      return alignments[d];
+      return globals.get(alignments[d], "align");
     }
     return slinky::expr(1);
   };
@@ -255,6 +257,7 @@ std::vector<slinky::expr> make_split_factors(
     if (!extents[d].defined() || d < given_splits.size()) continue;
     tile_area_so_far = slinky::simplify(tile_area_so_far * alignment_of(d));
   }
+  tile_area_so_far = globals.get(tile_area_so_far, "area");
 
   for (int index_d = 0; index_d < rank; ++index_d) {
     int d = get_loop_dim(index_d);
@@ -263,9 +266,9 @@ std::vector<slinky::expr> make_split_factors(
     if (d < given_splits.size()) {
       splits[d] = given_splits[d];
       if (splits[d].defined()) {
-        tile_area_so_far = slinky::simplify(tile_area_so_far * splits[d]);
+        tile_area_so_far = globals.get(tile_area_so_far * splits[d], "area");
       } else {
-        tile_area_so_far = slinky::simplify(tile_area_so_far * extents[d]);
+        tile_area_so_far = globals.get(tile_area_so_far * extents[d], "area");
       }
     } else {
       const slinky::expr align = alignment_of(d);
@@ -281,11 +284,32 @@ std::vector<slinky::expr> make_split_factors(
       // The reservation is already a factor of tile_area_so_far, so multiply
       // by the number of blocks the split uses rather than by the split
       // itself.
-      tile_area_so_far = slinky::simplify(tile_area_so_far *
-                                          slinky::ceil_div(splits[d], align));
+      tile_area_so_far = globals.get(
+          tile_area_so_far * slinky::ceil_div(splits[d], align), "area");
     }
   }
   return splits;
+}
+
+void padded_copy(const slinky::raw_buffer& src, const slinky::raw_buffer& dst,
+                 const slinky::raw_buffer& pad) {
+  if (any_n(dst.rank, [&](size_t d) { return src.dim(d).is_broadcast(); })) {
+    const size_t rank = std::max(src.rank, dst.rank);
+    slinky::dim* dims = YNN_ALLOCA(slinky::dim, rank);
+    for (size_t i = 0; i < rank; ++i) {
+      dims[i] = src.dim(i);
+      if (dims[i].is_broadcast()) {
+        dims[i].set_stride(src.elem_size);
+        dims[i].set_fold_factor(slinky::dim::unfolded);
+      }
+    }
+    slinky::raw_buffer non_broadcast_src = src;
+    non_broadcast_src.rank = rank;
+    non_broadcast_src.dims = dims;
+    slinky::copy(non_broadcast_src, dst, pad);
+  } else {
+    slinky::copy(src, dst, pad);
+  }
 }
 
 }  // namespace ynn

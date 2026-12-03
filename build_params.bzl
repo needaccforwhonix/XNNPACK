@@ -169,10 +169,10 @@ def xnnpack_simd_s32_archs():
     return ["avx2", "avx512f", "neon", "scalar", "sse41", "hvx", "wasmsimd"]
 
 def xnnpack_simd_s8_archs():
-    return ["scalar", "sse41", "neon", "hvx", "wasmsimd"]
+    return ["scalar", "sse41", "avx2", "avx512skx", "neon", "hvx", "wasmsimd"]
 
 def xnnpack_simd_u8_archs():
-    return ["scalar", "sse2", "neon", "hvx", "wasmsimd"]
+    return ["scalar", "sse2", "avx2", "avx512skx", "neon", "hvx", "wasmsimd"]
 
 def xnnpack_archs():
     return XNNPACK_PARAMS_FOR_ARCH.keys()
@@ -281,6 +281,7 @@ XNNPACK_PARAMS_FOR_ARCH = {
         extra_deps = xnnpack_if_kleidiai_enabled([
             "@KleidiAI//kai/ukernels/matmul",
         ]),
+        features = xnnpack_if_kleidiai_enabled(["-layering_check"]),
     ),
     "neon": _create_params(
         cond = "//build_config:arm",
@@ -295,12 +296,14 @@ XNNPACK_PARAMS_FOR_ARCH = {
         extra_deps = xnnpack_if_kleidiai_enabled([
             "@KleidiAI//kai/ukernels/matmul",
         ]),
+        features = xnnpack_if_kleidiai_enabled(["-layering_check"]),
     ),
     "neon_aarch64": _create_params(
         cond = "//build_config:aarch64",
         extra_deps = xnnpack_if_kleidiai_enabled([
             "@KleidiAI//kai/ukernels/matmul",
         ]),
+        features = xnnpack_if_kleidiai_enabled(["-layering_check"]),
     ),
     "neonfp16": _create_params(
         cond = "//build_config:arm",
@@ -391,6 +394,7 @@ XNNPACK_PARAMS_FOR_ARCH = {
         extra_deps = xnnpack_if_kleidiai_enabled([
             "@KleidiAI//kai/ukernels/matmul:matmul",
         ]),
+        features = xnnpack_if_kleidiai_enabled(["-layering_check"]),
     ),
     "neoni8mm": _create_params(
         cond = "//:arm_i8mm_enabled",
@@ -398,6 +402,7 @@ XNNPACK_PARAMS_FOR_ARCH = {
         extra_deps = xnnpack_if_kleidiai_enabled([
             "@KleidiAI//kai/ukernels/matmul:matmul",
         ]),
+        features = xnnpack_if_kleidiai_enabled(["-layering_check"]),
     ),
     # SVE2 kernels use NEON for arithmetic and SVE only where NEON has no
     # equivalent (e.g. LD1SB Z.S: load int8 sign-extended to 32-bit lanes),
@@ -412,46 +417,55 @@ XNNPACK_PARAMS_FOR_ARCH = {
         extra_deps = xnnpack_if_kleidiai_enabled([
             "@KleidiAI//kai/ukernels/matmul:matmul",
         ]),
+        features = xnnpack_if_kleidiai_enabled(["-layering_check"]),
     ),
-    # Pass `-march=armv8.2-a+sme+fp16` / `-march=armv8.2-a+sme2+fp16` (without
-    # `+sve` or `+sve2`) only when `arm_sme_acle_enabled` is set. Adding
-    # `+sve+sve2` would allow the auto-vectorizer to emit SVE into non-streaming
-    # code, which faults with SIGILL on CPUs implementing FEAT_SME2 without
-    # FEAT_SVE (e.g. Apple Silicon).
+    # KleidiAI wrapper translation units contain no SME or SVE intrinsics—they
+    # only marshal arguments into KleidiAI's separately compiled assembly—and
+    # therefore use no `-march` override.
     "neonsme": _create_params(
         cond = "//:arm_sme_enabled",
-        copts = xnnpack_select_if(
-            "//:arm_sme_acle_non_lexan_enabled",
-            ["-march=armv8.2-a+sme+fp16"],
-        ) + xnnpack_select_if(
-            "//:arm_sme_acle_lexan_enabled",
-            ["/clang:-march=armv8.2-a+sme+fp16"],
-        ),
-        extra_deps = xnnpack_select_if(
-            "//:arm_sme_acle_enabled",
-            ["//:arm_sme_abi_stubs"],
-        ) + xnnpack_if_kleidiai_enabled([
+        extra_deps = xnnpack_if_kleidiai_enabled([
             "@KleidiAI//kai/ukernels/matmul:matmul",
         ]),
+        features = xnnpack_if_kleidiai_enabled(["-layering_check"]),
     ),
     "neonsme2": _create_params(
         cond = "//:arm_sme2_enabled",
-        copts = xnnpack_select_if(
-            "//:arm_sme_acle_non_lexan_enabled",
-            ["-march=armv8.2-a+sme2+fp16"],
-        ) + xnnpack_select_if(
-            "//:arm_sme_acle_lexan_enabled",
-            ["/clang:-march=armv8.2-a+sme2+fp16"],
-        ),
-        extra_deps = xnnpack_select_if(
-            "//:arm_sme_acle_enabled",
-            ["//:arm_sme_abi_stubs"],
-        ) + xnnpack_if_kleidiai_enabled([
+        extra_deps = xnnpack_if_kleidiai_enabled([
             "@KleidiAI//:common",
             "@KleidiAI//kai/ukernels/dwconv:dwconv",
             "@KleidiAI//kai/ukernels/dwconv:interface",
             "@KleidiAI//kai/ukernels/matmul:matmul",
         ]),
+        features = xnnpack_if_kleidiai_enabled(["-layering_check"]),
+    ),
+    # ARM SME ACLE microkernels (disabled by default; enabled via
+    # `--define=xnn_enable_arm_sme_acle=true`). Pass
+    # `-march=armv8.2-a+sme+fp16` / `-march=armv8.2-a+sme2+fp16` without `+sve`
+    # or `+sve2`, since adding `+sve+sve2` would allow the auto-vectorizer to
+    # emit SVE into non-streaming code, faulting with SIGILL on CPUs
+    # implementing FEAT_SME/FEAT_SME2 without FEAT_SVE (e.g. Apple Silicon).
+    # Pass `-g0` on `windows_arm64` to avoid LLVM CodeView backend crashes on
+    # SME2 predicate-as-counter registers (`unknown codeview register PN8`).
+    "sme": _create_params(
+        cond = "//:arm_sme_acle_sme_enabled",
+        copts = ["-march=armv8.2-a+sme+fp16"] + xnnpack_select_if(
+            "//build_config:windows_arm64",
+            ["-g0"],
+        ),
+        extra_deps = [
+            "//:arm_sme_abi_stubs",
+        ],
+    ),
+    "sme2": _create_params(
+        cond = "//:arm_sme_acle_sme2_enabled",
+        copts = ["-march=armv8.2-a+sme2+fp16"] + xnnpack_select_if(
+            "//build_config:windows_arm64",
+            ["-g0"],
+        ),
+        extra_deps = [
+            "//:arm_sme_abi_stubs",
+        ],
     ),
     "aarch32": _create_params(
         cond = "//build_config:aarch32",

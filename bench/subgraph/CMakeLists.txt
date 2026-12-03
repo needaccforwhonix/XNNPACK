@@ -30,12 +30,15 @@ IF(XNNPACK_BUILD_LIBRARY)
 
   SET(SUBGRAPH_BENCHMARKS
       attention
+      binary
+      convolution
       depthwise-separable
       elementwise
       fully-connected
       layer-norm
       mobilenet
       softmax
+      static-reduce
       transformer)
   FOREACH(BENCH ${SUBGRAPH_BENCHMARKS})
     ADD_EXECUTABLE(subgraph-${BENCH}-bench ${BENCH}.cc)

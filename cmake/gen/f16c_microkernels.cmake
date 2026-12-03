@@ -20,6 +20,7 @@ SET(PROD_F16C_MICROKERNEL_SRCS
   src/f16-f32acc-gemm/gen/f16-f32acc-gemm-4x16-minmax-f16c-broadcast.c
   src/f16-f32acc-igemm/gen/f16-f32acc-igemm-1x16-minmax-f16c-broadcast.c
   src/f16-f32acc-igemm/gen/f16-f32acc-igemm-4x16-minmax-f16c-broadcast.c
+  src/f16-f32acc-raddstoreexpminusmax/gen/f16-f32acc-raddstoreexpminusmax-f16c-rr1-p2-u8.c
   src/f16-f32acc-rdsum/gen/f16-f32acc-rdsum-7p7x-minmax-f16c-u32.c
   src/f16-f32acc-rdsum2/gen/f16-f32acc-rdsum2-7p7x-f16c.c
   src/f16-f32acc-rsum/gen/f16-f32acc-rsum-f16c-u32-acc4.c
@@ -60,7 +61,9 @@ SET(PROD_F16C_MICROKERNEL_SRCS
   src/f16-vsqrt/gen/f16-vsqrt-f16c-rsqrt-u32.c
   src/f16-vtanh/gen/f16-f32acc-vtanh-f16c-rational-5-4-div.c
   src/f16-vunary/gen/f16-vsqr-f16c-u16.c
-  src/f32-f16-vcvt/gen/f32-f16-vcvt-f16c-u16.c)
+  src/f32-f16-vcvt/gen/f32-f16-vcvt-f16c-u16.c
+  src/qd8-f16-qc2w-gemm/gen/qd8-f16-qc2w-gemm-1x4c8-minmax-f16c-madd-prfm.c
+  src/qd8-f16-qc2w-gemm/gen/qd8-f16-qc2w-gemm-4x4c8-minmax-f16c-madd-prfm.c)
 
 SET(NON_PROD_F16C_MICROKERNEL_SRCS
   src/f16-dwconv/gen/f16-dwconv-3p8c-minmax-f16c.c
@@ -83,6 +86,8 @@ SET(NON_PROD_F16C_MICROKERNEL_SRCS
   src/f16-f32acc-igemm/gen/f16-f32acc-igemm-5x16-minmax-f16c-broadcast.c
   src/f16-f32acc-igemm/gen/f16-f32acc-igemm-6x8-minmax-f16c-broadcast.c
   src/f16-f32acc-igemm/gen/f16-f32acc-igemm-7x8-minmax-f16c-broadcast.c
+  src/f16-f32acc-raddstoreexpminusmax/gen/f16-f32acc-raddstoreexpminusmax-f16c-rr1-p2-u16-acc2.c
+  src/f16-f32acc-raddstoreexpminusmax/gen/f16-f32acc-raddstoreexpminusmax-f16c-rr1-p2-u32-acc4.c
   src/f16-f32acc-rdsum/gen/f16-f32acc-rdsum-7p7x-minmax-f16c-u16.c
   src/f16-f32acc-rdsum/gen/f16-f32acc-rdsum-7p7x-minmax-f16c-u64.c
   src/f16-f32acc-rdsum/gen/f16-f32acc-rdsum-7p7x-minmax-f16c-u128.c

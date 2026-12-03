@@ -211,6 +211,7 @@ TEST_HORIZONTAL_MAX(x86_avx512, f64, 8);
 
 TEST_CAST(x86_avx512, f32, bf16x16);
 TEST_CAST(x86_avx512, f32, f16x16);
+TEST_CAST(x86_avx512, f16, f8_e5m2x32);
 TEST_CAST(x86_avx512, bf16, f32x32);
 TEST_CAST(x86_avx512, bf16, f32x16);
 TEST_CAST(x86_avx512, f16, f32x16);
@@ -241,11 +242,11 @@ TEST_UNARY(x86_avx512, expm1, f32, 16, std::expm1, 2);
 TEST_UNARY(x86_avx512, expm1, f64, 8, std::expm1, 2);
 TEST_UNARY(x86_avx512, log, f16, 16, std::log, 1);
 TEST_UNARY(x86_avx512, log, bf16, 16, std::log, 1);
-TEST_UNARY(x86_avx512, log, f32, 16, std::log, 2);
+TEST_UNARY(x86_avx512, log, f32, 16, std::log, 1);
 TEST_UNARY(x86_avx512, log, f64, 8, std::log, 2);
 TEST_UNARY(x86_avx512, log1p, f16, 16, std::log1p, 1);
 TEST_UNARY(x86_avx512, log1p, bf16, 16, std::log1p, 1);
-TEST_UNARY(x86_avx512, log1p, f32, 16, std::log1p, 3);
+TEST_UNARY(x86_avx512, log1p, f32, 16, std::log1p, 2);
 TEST_UNARY(x86_avx512, log1p, f64, 8, std::log1p, 3);
 TEST_UNARY(x86_avx512, erf, f16, 16, std::erf, 1);
 TEST_UNARY(x86_avx512, erf, bf16, 16, std::erf, 1);
@@ -262,6 +263,9 @@ TEST_UNARY(x86_avx512, cos, f64, 8, std::cos, 2);
 
 TEST_UNARY(x86_avx512, approx_erf, f32, 16, std::erf, 5);
 TEST_UNARY(x86_avx512, approx_tanh, f32, 16, std::tanh, 5);
+
+TEST_BINARY(x86_avx512, pow, f32, 16, std::pow, 2);
+TEST_BINARY(x86_avx512, pow, f64, 8, std::pow, 2);
 
 }  // namespace simd
 }  // namespace ynn

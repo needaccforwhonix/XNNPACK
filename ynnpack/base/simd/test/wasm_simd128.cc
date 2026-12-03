@@ -5,6 +5,8 @@
 
 #include "ynnpack/base/simd/wasm_simd128.h"
 
+#include <cmath>
+
 #include <gtest/gtest.h>
 #include "ynnpack/base/arch.h"
 #include "ynnpack/base/simd/test/generic.h"
@@ -99,12 +101,14 @@ TEST_SHIFT_LEFT(wasm_simd128, s16, 8);
 TEST_SHIFT_LEFT(wasm_simd128, s32, 4);
 
 TEST_MIN(wasm_simd128, f32, 4);
+TEST_MIN(wasm_simd128, s32, 4);
 TEST_MIN(wasm_simd128, u16, 8);
 TEST_MIN(wasm_simd128, s16, 8);
 TEST_MIN(wasm_simd128, u8, 16);
 TEST_MIN(wasm_simd128, s8, 16);
 
 TEST_MAX(wasm_simd128, f32, 4);
+TEST_MAX(wasm_simd128, s32, 4);
 TEST_MAX(wasm_simd128, u16, 8);
 TEST_MAX(wasm_simd128, s16, 8);
 TEST_MAX(wasm_simd128, u8, 16);
@@ -165,6 +169,8 @@ TEST_CAST(wasm_simd128, u8, s16x16);
 TEST_CAST(wasm_simd128, s16, f32x8);
 TEST_CAST(wasm_simd128, s8, f32x16);
 TEST_CAST(wasm_simd128, u8, f32x16);
+
+TEST_BINARY(wasm_simd128, pow, f32, 4, std::pow, 2);
 
 }  // namespace simd
 }  // namespace ynn

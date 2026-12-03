@@ -14,6 +14,22 @@ SET(PROD_NEON_MICROKERNEL_SRCS
   src/bf16-rminmax/gen/bf16-rmax-neon-u32-acc4.c
   src/bf16-rminmax/gen/bf16-rmin-neon-u32-acc4.c
   src/bf16-rminmax/gen/bf16-rminmax-neon-u32-acc4.c
+  src/bf16-vbinary/gen/bf16-vadd-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vaddc-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vmax-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vmaxc-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vmin-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vminc-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vmul-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vmulc-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vprelu-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vpreluc-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vrpreluc-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vrsubc-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vsqrdiff-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vsqrdiffc-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vsub-neon-u16.c
+  src/bf16-vbinary/gen/bf16-vsubc-neon-u16.c
   src/bf16-vunary/gen/bf16-vunary-neon.c
   src/f16-f32-vcvt/gen/f16-f32-vcvt-neon-int16-u16.c
   src/f16-vunary/gen/f16-vabs-neon-u16.c
@@ -45,6 +61,7 @@ SET(PROD_NEON_MICROKERNEL_SRCS
   src/f32-qc8w-gemm/gen/f32-qc8w-gemm-4x8-minmax-neon-lane-ld64.c
   src/f32-qs8-vcvt/gen/f32-qs8-vcvt-neon-u32.c
   src/f32-qu8-vcvt/gen/f32-qu8-vcvt-neon-u32.c
+  src/f32-raddstoreexpminusmax/gen/f32-raddstoreexpminusmax-neon-rr2-lut64-p2-u16-acc2.c
   src/f32-rdminmax/gen/f32-rdmax-2p2x-neon-u32.c
   src/f32-rdminmax/gen/f32-rdmin-2p2x-neon-u32.c
   src/f32-rdsum/gen/f32-rdsum-7p7x-minmax-neon-u16.c
@@ -110,6 +127,7 @@ SET(PROD_NEON_MICROKERNEL_SRCS
   src/qd8-f32-qc8w-igemm/gen/qd8-f32-qc8w-igemm-2x8c2s4-minmax-neon-mlal.c
   src/qd8-f32-qc8w-igemm/gen/qd8-f32-qc8w-igemm-4x8-minmax-neon-mlal-lane.c
   src/qd8-f32-qc8w-igemm/gen/qd8-f32-qc8w-igemm-4x16-minmax-neon-mlal-lane-prfm.c
+  src/qs8-avgpool/gen/qs8-avgpool-9p-minmax-fp32-neon-u16.c
   src/qs8-dwconv/gen/qs8-dwconv-9p16c-minmax-rndnu-neon-mla8-ld64.c
   src/qs8-dwconv/gen/qs8-dwconv-25p8c-minmax-rndnu-neon-mla8-ld64.c
   src/qs8-dwconv/gen/qs8-dwconv-25p16c-minmax-rndnu-neon-mla8-ld64.c
@@ -134,6 +152,7 @@ SET(PROD_NEON_MICROKERNEL_SRCS
   src/qs8-vlrelu/gen/qs8-vlrelu-neon-u32.c
   src/qs8-vmul/gen/qs8-vmul-minmax-rndnu-neon-ld64-u16.c
   src/qs8-vmulc/gen/qs8-vmulc-minmax-rndnu-neon-ld64-u16.c
+  src/qu8-avgpool/gen/qu8-avgpool-9p-minmax-fp32-neon-u16.c
   src/qu8-dwconv/gen/qu8-dwconv-9p16c-minmax-rndnu-neon-mul8.c
   src/qu8-dwconv/gen/qu8-dwconv-25p8c-minmax-rndnu-neon-mul8.c
   src/qu8-f32-vcvt/gen/qu8-f32-vcvt-neon-u32.c
@@ -210,6 +229,22 @@ SET(NON_PROD_NEON_MICROKERNEL_SRCS
   src/bf16-rminmax/gen/bf16-rminmax-neon-u16-acc2.c
   src/bf16-rminmax/gen/bf16-rminmax-neon-u24-acc3.c
   src/bf16-rminmax/gen/bf16-rminmax-neon-u32-acc2.c
+  src/bf16-vbinary/gen/bf16-vadd-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vaddc-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vmax-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vmaxc-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vmin-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vminc-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vmul-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vmulc-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vprelu-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vpreluc-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vrpreluc-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vrsubc-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vsqrdiff-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vsqrdiffc-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vsub-neon-u8.c
+  src/bf16-vbinary/gen/bf16-vsubc-neon-u8.c
   src/f16-f32-vcvt/gen/f16-f32-vcvt-neon-int16-u8.c
   src/f16-f32-vcvt/gen/f16-f32-vcvt-neon-int16-u24.c
   src/f16-f32-vcvt/gen/f16-f32-vcvt-neon-int16-u32.c
@@ -360,7 +395,6 @@ SET(NON_PROD_NEON_MICROKERNEL_SRCS
   src/f32-qu8-vcvt/gen/f32-qu8-vcvt-neon-u24.c
   src/f32-raddstoreexpminusmax/gen/f32-raddstoreexpminusmax-neon-rr2-lut64-p2-u4.c
   src/f32-raddstoreexpminusmax/gen/f32-raddstoreexpminusmax-neon-rr2-lut64-p2-u8-acc2.c
-  src/f32-raddstoreexpminusmax/gen/f32-raddstoreexpminusmax-neon-rr2-lut64-p2-u16-acc2.c
   src/f32-raddstoreexpminusmax/gen/f32-raddstoreexpminusmax-neon-rr2-lut64-p2-u16-acc4.c
   src/f32-raddstoreexpminusmax/gen/f32-raddstoreexpminusmax-neon-rr2-p5-u4.c
   src/f32-raddstoreexpminusmax/gen/f32-raddstoreexpminusmax-neon-rr2-p5-u8-acc2.c

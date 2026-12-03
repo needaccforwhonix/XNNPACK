@@ -119,7 +119,7 @@ namespace {
 #endif  // XNN_ARCH_WASMRELAXEDSIMDFP16
 
 
-#if XNN_ENABLE_AVX512AMXFP16 && (XNN_ARCH_X86 || XNN_ARCH_X86_64)
+#if XNN_ENABLE_AVX512AMXFP16 && XNN_ARCH_X86_64
   static void f16_igemm_minmax_ukernel_1x16c2__avx512amxfp16(benchmark::State& state) {
     IGEMMBenchmark(state,
       xnn_f16_igemm_minmax_ukernel_1x16c2__avx512amxfp16,
@@ -218,7 +218,7 @@ namespace {
   }
 
   BENCHMARK_CONV(f16_igemm_minmax_ukernel_16x64c2__avx512amxfp16_prfm)
-#endif  // XNN_ENABLE_AVX512AMXFP16 && (XNN_ARCH_X86 || XNN_ARCH_X86_64)
+#endif  // XNN_ENABLE_AVX512AMXFP16 && XNN_ARCH_X86_64
 
 
 #if XNN_ENABLE_AVX512FP16 && (XNN_ARCH_X86 || XNN_ARCH_X86_64)
@@ -787,6 +787,20 @@ namespace {
 
   BENCHMARK_CONV(f16_igemm_minmax_ukernel_7x4v__rvvfp16arith)
 #endif  // XNN_ENABLE_RISCV_FP16_VECTOR && XNN_ARCH_RISCV
+
+
+#if XNN_ENABLE_HMX && XNN_ARCH_HEXAGON
+  static void f16_igemm_minmax_ukernel_32x64c2__hmx(benchmark::State& state) {
+    IGEMMBenchmark(state,
+      xnn_f16_igemm_minmax_ukernel_32x64c2__hmx,
+      xnn_init_f16_minmax_scalar_params,
+      xnn_pack_f16_conv_goki_w,
+      /*mr=*/32, /*nr=*/64, /*kr=*/2, /*sr=*/1,
+      /*arch_flags=*/xnn_arch_hmx);
+  }
+
+  BENCHMARK_CONV(f16_igemm_minmax_ukernel_32x64c2__hmx)
+#endif  // XNN_ENABLE_HMX && XNN_ARCH_HEXAGON
 
 
 }  // namespace

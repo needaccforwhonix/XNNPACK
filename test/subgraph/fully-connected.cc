@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 #include "include/xnnpack.h"
 #include "src/xnnpack/buffer.h"
+#include "src/xnnpack/common.h"
 #include "src/xnnpack/datatype.h"
 #include "src/xnnpack/math.h"
 #include "src/xnnpack/subgraph.h"
@@ -31,6 +32,7 @@
 
 #ifndef XNNPACK_USE_YNNPACK
 #include "src/xnnpack/config.h"
+#include "src/xnnpack/hardware-config.h"
 #include "src/xnnpack/operator.h"
 #endif  // XNNPACK_USE_YNNPACK
 
@@ -829,6 +831,172 @@ TEST(FullyConnectedQD8F32QC2W, unproduced_dynamically_quantized_input) {
                 /*threadpool=*/nullptr,
                 xnn_test_runtime_flags() | XNN_FLAG_NO_INLINED_LHS_PACKING));
 }
+
+TEST(FullyConnectedQD8F32QC2W, shared_convert_with_qc4w_and_unaligned_k) {
+  ASSERT_EQ(xnn_status_success, xnn_initialize(nullptr));
+
+  ReplicableRandomDevice rng;
+  auto input_gen = MakeDatatypeGenerator(float());
+  auto filter_qc4w_gen = MakeDatatypeGenerator(qcint4());
+  auto filter_qc2w_gen = MakeDatatypeGenerator(qcint2());
+  DatatypeGenerator<float> bias_gen =
+      MakeDatatypeGenerator(float(), -max_abs_bias<float>(),
+                            max_abs_bias<float>());
+  std::uniform_real_distribution<float> scale_dist(0.01f, 1.0f);
+  std::uniform_real_distribution<float> zero_point_dist(-1.5f, -0.5f);
+
+  constexpr size_t m = 3;
+  constexpr size_t input_channels = 36;
+  constexpr size_t output_channels = 19;
+  const std::vector<size_t> input_shape = {m, input_channels};
+  const std::vector<size_t> output_shape = {m, output_channels};
+
+  Tensor<float> input(input_shape, XnnExtraBytes);
+  input.generate([&]() { return input_gen(rng); });
+  for (size_t row = 0; row < m; ++row) {
+    FakeDynamicQuantize(input.slice_leading({row}), xnn_datatype_qdint8);
+  }
+
+  Tensor<qcint4> filter_qc4w({output_channels, input_channels / 2},
+                             XnnExtraBytes);
+  filter_qc4w.generate([&]() { return filter_qc4w_gen(rng); });
+  Tensor<float> scale_qc4w({output_channels, 1});
+  scale_qc4w.generate([&]() { return scale_dist(rng); });
+  broadcast_extent_1(scale_qc4w);
+  Tensor<float> bias_qc4w({output_channels}, XnnExtraBytes);
+  bias_qc4w.generate([&]() { return bias_gen(rng); });
+
+  Tensor<qcint2> filter_qc2w({output_channels, input_channels / 4},
+                             XnnExtraBytes);
+  filter_qc2w.generate([&]() { return filter_qc2w_gen(rng); });
+  Tensor<float> scale_qc2w({output_channels, 1});
+  scale_qc2w.generate([&]() { return scale_dist(rng); });
+  broadcast_extent_1(scale_qc2w);
+  std::vector<float> zero_point_qc2w(output_channels);
+  std::generate(zero_point_qc2w.begin(), zero_point_qc2w.end(),
+                [&]() { return zero_point_dist(rng); });
+  Tensor<float> bias_qc2w({output_channels}, XnnExtraBytes);
+  bias_qc2w.generate([&]() { return bias_gen(rng); });
+
+  const xnn_quantization_params unquantized{0, 1.0f};
+  Tensor<float> bias_scale({output_channels});
+  bias_scale.fill(1.0f);
+
+  const int32_t qc4w_zero_point =
+      random_quantization(datatype_of<qcint4>(), rng, 0.01f, 1.0f).zero_point;
+  const int32_t qc2w_zero_point =
+      random_quantization(datatype_of<qcint2>(), rng, 0.01f, 1.0f).zero_point;
+
+  Tensor<float> expected_qc4w = ReferenceImpl(
+      input, filter_qc4w, bias_qc4w, unquantized,
+      /*channelwise_filter_zero_point=*/nullptr, qc4w_zero_point, scale_qc4w,
+      no_blockwise, /*bias_zero_point=*/0, bias_scale, /*flags=*/0);
+  Tensor<float> expected_qc2w = ReferenceImpl(
+      input, filter_qc2w, bias_qc2w, unquantized, zero_point_qc2w.data(),
+      qc2w_zero_point, scale_qc2w, no_blockwise, /*bias_zero_point=*/0,
+      bias_scale, /*flags=*/0);
+
+  const float max_a = MaxDatatype(float());
+  const float max_bias = max_abs_bias<float>();
+  const float tol_qc4w =
+      xnnpack::epsilon(xnn_datatype_fp32) *
+          (input_channels * max_a * MaxDatatype(qcint4()) + max_bias) * 4.0f +
+      std::numeric_limits<float>::min();
+  const float tol_qc2w =
+      xnnpack::epsilon(xnn_datatype_fp32) *
+          (input_channels * max_a * (MaxDatatype(qcint2()) + 1.5f) + max_bias) *
+          4.0f +
+      std::numeric_limits<float>::min();
+
+  const uint32_t base_flags = xnn_test_runtime_flags();
+  for (const bool qc4w_first : {true, false}) {
+    for (const uint32_t runtime_flags :
+         {base_flags & ~XNN_FLAG_NO_INLINED_LHS_PACKING,
+          base_flags | XNN_FLAG_NO_INLINED_LHS_PACKING}) {
+      SCOPED_TRACE(testing::Message()
+                   << "qc4w_first=" << qc4w_first << ", runtime_flags="
+                   << runtime_flags_to_string(runtime_flags));
+
+      SubgraphTester subgraph(7);
+      constexpr uint32_t input_id = 0;
+      constexpr uint32_t filter_qc4w_id = 1;
+      constexpr uint32_t bias_qc4w_id = 2;
+      constexpr uint32_t output_qc4w_id = 3;
+      constexpr uint32_t filter_qc2w_id = 4;
+      constexpr uint32_t bias_qc2w_id = 5;
+      constexpr uint32_t output_qc2w_id = 6;
+
+      uint32_t qd_input_id = XNN_INVALID_VALUE_ID;
+      subgraph
+          .AddInputTensor(input_shape, xnn_datatype_fp32, unquantized, input_id)
+          .AddInternalDynamicallyQuantizedTensor(
+              input_shape, xnn_datatype_qdint8, /*num_nonbatch_dims=*/1,
+              &qd_input_id)
+          .AddConvert(input_id, qd_input_id);
+
+      const std::vector<size_t> filter_dims = {output_channels, input_channels};
+      subgraph.AddStaticChannelwiseQuantizedTensor(
+          filter_dims, /*channel_dim=*/0, xnn_datatype_qcint4,
+          scale_qc4w.data(), filter_qc4w_id, /*flags=*/0, filter_qc4w.base());
+      subgraph.AddStaticTensor(bias_qc4w.extents(), bias_qc4w_id,
+                               bias_qc4w.base(), unquantized);
+      subgraph.AddOutputTensor(output_shape, xnn_datatype_fp32, unquantized,
+                               output_qc4w_id);
+
+      uint32_t defined_qc2w_id = XNN_INVALID_VALUE_ID;
+      ASSERT_EQ(
+          xnn_status_success,
+          xnn_define_channelwise_quantized_tensor_value_v3(
+              subgraph.Subgraph(), xnn_datatype_qcint2, qc2w_zero_point,
+              scale_qc2w.data(), filter_dims.size(), /*channel_dim=*/0,
+              filter_dims.data(), filter_qc2w.base(), filter_qc2w_id,
+              /*flags=*/0, &defined_qc2w_id, zero_point_qc2w.data()));
+      ASSERT_EQ(defined_qc2w_id, filter_qc2w_id);
+      subgraph.AddStaticTensor(bias_qc2w.extents(), bias_qc2w_id,
+                               bias_qc2w.base(), unquantized);
+      subgraph.AddOutputTensor(output_shape, xnn_datatype_fp32, unquantized,
+                               output_qc2w_id);
+
+      if (qc4w_first) {
+        subgraph
+            .AddFullyConnected(qd_input_id, filter_qc4w_id, bias_qc4w_id,
+                               output_qc4w_id)
+            .AddFullyConnected(qd_input_id, filter_qc2w_id, bias_qc2w_id,
+                               output_qc2w_id);
+      } else {
+        subgraph
+            .AddFullyConnected(qd_input_id, filter_qc2w_id, bias_qc2w_id,
+                               output_qc2w_id)
+            .AddFullyConnected(qd_input_id, filter_qc4w_id, bias_qc4w_id,
+                               output_qc4w_id);
+      }
+
+      const xnn_status status = subgraph.CreateRuntime(nullptr, runtime_flags);
+      if (status == xnn_status_unsupported_hardware) {
+        GTEST_SKIP();
+        return;
+      }
+      ASSERT_EQ(xnn_status_success, status);
+
+      Tensor<float> output_qc4w(output_shape);
+      Tensor<float> output_qc2w(output_shape);
+      subgraph.ReshapeExternalTensor(input_shape, input.base(), input_id)
+          .ReshapeRuntime();
+      ASSERT_EQ(xnn_status_success,
+                subgraph.SetupExternalTensor(output_qc4w.base(), output_qc4w_id)
+                    .SetupExternalTensor(output_qc2w.base(), output_qc2w_id)
+                    .SetupRuntime()
+                    .InvokeRuntime());
+
+      for (const auto& i : EnumerateIndices(output_shape)) {
+        ASSERT_NEAR(output_qc4w(i), expected_qc4w(i), tol_qc4w)
+            << "qc4w i=" << index_to_string(i);
+        ASSERT_NEAR(output_qc2w(i), expected_qc2w(i), tol_qc2w)
+            << "qc2w i=" << index_to_string(i);
+      }
+    }
+  }
+}
 #endif  // XNNPACK_USE_YNNPACK
 
 TEST(FullyConnectedQS8QC2W, static_b) { TestStaticB<qint8, qcint2, qcint32>(); }
@@ -869,6 +1037,138 @@ TEST(FullyConnectedF32QC8W, static_b) {
 TEST(FullyConnectedBF16F32, static_b) {
   TestStaticB<xnn_bfloat16, xnn_bfloat16, float, float>();
 }
+
+#ifndef XNNPACK_USE_YNNPACK
+TEST(FullyConnectedBF16F32, uses_bf16_f32_operator) {
+  ASSERT_EQ(xnn_status_success, xnn_initialize(nullptr /* allocator */));
+
+  const size_t input_shape[] = {3, 37};
+  const size_t filter_shape[] = {19, 37};
+  const size_t bias_shape[] = {19};
+  const size_t output_shape[] = {3, 19};
+  Tensor<xnn_bfloat16> filter({filter_shape[0], filter_shape[1]},
+                              XnnExtraBytes);
+  filter.fill(xnn_bfloat16(0.5f));
+  Tensor<float> bias({bias_shape[0]});
+  bias.fill(1.0f);
+
+  xnn_subgraph_t subgraph = nullptr;
+  ASSERT_EQ(xnn_status_success, xnn_create_subgraph(2, 0, &subgraph));
+  std::unique_ptr<xnn_subgraph, decltype(&xnn_delete_subgraph)> auto_subgraph(
+      subgraph, xnn_delete_subgraph);
+  uint32_t input_id, filter_id, bias_id, output_id;
+  ASSERT_EQ(xnn_status_success,
+            xnn_define_tensor_value(subgraph, xnn_datatype_bf16, 2, input_shape,
+                                    nullptr, 0, XNN_VALUE_FLAG_EXTERNAL_INPUT,
+                                    &input_id));
+  ASSERT_EQ(xnn_status_success,
+            xnn_define_tensor_value(subgraph, xnn_datatype_bf16, 2,
+                                    filter_shape, filter.base(),
+                                    XNN_INVALID_VALUE_ID, 0, &filter_id));
+  ASSERT_EQ(
+      xnn_status_success,
+      xnn_define_tensor_value(subgraph, xnn_datatype_fp32, 1, bias_shape,
+                              bias.base(), XNN_INVALID_VALUE_ID, 0, &bias_id));
+  ASSERT_EQ(xnn_status_success,
+            xnn_define_tensor_value(
+                subgraph, xnn_datatype_fp32, 2, output_shape, nullptr, 1,
+                XNN_VALUE_FLAG_EXTERNAL_OUTPUT, &output_id));
+  ASSERT_EQ(xnn_status_success,
+            xnn_define_fully_connected(
+                subgraph, -std::numeric_limits<float>::infinity(),
+                std::numeric_limits<float>::infinity(), input_id, filter_id,
+                bias_id, output_id, /*flags=*/0));
+
+  xnn_runtime_t runtime = nullptr;
+  ASSERT_EQ(xnn_status_success,
+            xnn_create_runtime_v3(subgraph, nullptr, nullptr, 0, &runtime));
+  std::unique_ptr<xnn_runtime, decltype(&xnn_delete_runtime)> auto_runtime(
+      runtime, xnn_delete_runtime);
+  xnn_operator_type type = xnn_operator_type_invalid;
+  for (size_t i = 0; i < runtime->num_ops; i++) {
+    if (runtime->opdata[i].type == xnn_node_type_fully_connected) {
+      type = runtime->opdata[i].operator_objects[0]->type;
+    }
+  }
+  EXPECT_EQ(type,
+            !(XNN_PLATFORM_IOS || XNN_PLATFORM_MAC) &&
+                    xnn_is_bf16_compatible_config(xnn_init_hardware_config()) &&
+                    xnn_init_bf16_f32_gemm_config() != nullptr
+                ? xnn_operator_type_fully_connected_nc_bf16_f32
+                : xnn_operator_type_fully_connected_nc_f32);
+}
+
+TEST(FullyConnectedBF16F32, dynamic_bias_uses_fp32_fallback) {
+  ASSERT_EQ(xnn_status_success, xnn_initialize(nullptr /* allocator */));
+
+  const size_t input_shape[] = {3, 37};
+  const size_t filter_shape[] = {19, 37};
+  const size_t bias_shape[] = {19};
+  const size_t output_shape[] = {3, 19};
+  Tensor<xnn_bfloat16> input({input_shape[0], input_shape[1]}, XnnExtraBytes);
+  input.fill(xnn_bfloat16(1.0f));
+  Tensor<xnn_bfloat16> filter({filter_shape[0], filter_shape[1]},
+                              XnnExtraBytes);
+  filter.fill(xnn_bfloat16(0.5f));
+  Tensor<float> bias({bias_shape[0]}, XnnExtraBytes);
+  bias.fill(1.0f);
+  Tensor<float> output({output_shape[0], output_shape[1]});
+
+  xnn_subgraph_t subgraph = nullptr;
+  ASSERT_EQ(xnn_status_success, xnn_create_subgraph(3, 0, &subgraph));
+  std::unique_ptr<xnn_subgraph, decltype(&xnn_delete_subgraph)> auto_subgraph(
+      subgraph, xnn_delete_subgraph);
+  uint32_t input_id, filter_id, bias_id, output_id;
+  ASSERT_EQ(xnn_status_success,
+            xnn_define_tensor_value(subgraph, xnn_datatype_bf16, 2, input_shape,
+                                    nullptr, 0, XNN_VALUE_FLAG_EXTERNAL_INPUT,
+                                    &input_id));
+  ASSERT_EQ(xnn_status_success,
+            xnn_define_tensor_value(subgraph, xnn_datatype_bf16, 2,
+                                    filter_shape, filter.base(),
+                                    XNN_INVALID_VALUE_ID, 0, &filter_id));
+  ASSERT_EQ(xnn_status_success,
+            xnn_define_tensor_value(subgraph, xnn_datatype_fp32, 1, bias_shape,
+                                    nullptr, 1, XNN_VALUE_FLAG_EXTERNAL_INPUT,
+                                    &bias_id));
+  ASSERT_EQ(xnn_status_success,
+            xnn_define_tensor_value(
+                subgraph, xnn_datatype_fp32, 2, output_shape, nullptr, 2,
+                XNN_VALUE_FLAG_EXTERNAL_OUTPUT, &output_id));
+  ASSERT_EQ(xnn_status_success,
+            xnn_define_fully_connected(
+                subgraph, -std::numeric_limits<float>::infinity(),
+                std::numeric_limits<float>::infinity(), input_id, filter_id,
+                bias_id, output_id, /*flags=*/0));
+
+  xnn_runtime_t runtime = nullptr;
+  ASSERT_EQ(xnn_status_success,
+            xnn_create_runtime_v3(subgraph, nullptr, nullptr, 0, &runtime));
+  std::unique_ptr<xnn_runtime, decltype(&xnn_delete_runtime)> auto_runtime(
+      runtime, xnn_delete_runtime);
+  xnn_operator_type type = xnn_operator_type_invalid;
+  for (size_t i = 0; i < runtime->num_ops; i++) {
+    if (runtime->opdata[i].type == xnn_node_type_fully_connected) {
+      type = runtime->opdata[i].operator_objects[0]->type;
+    }
+  }
+  EXPECT_EQ(type, xnn_operator_type_dynamic_fully_connected_nc_f32);
+
+  ASSERT_EQ(xnn_status_success, xnn_reshape_runtime(runtime));
+  const xnn_external_value external_values[] = {
+      {0, input.base()},
+      {1, bias.base()},
+      {2, output.base()},
+  };
+  ASSERT_EQ(xnn_status_success,
+            xnn_setup_runtime_v2(runtime, 3, external_values));
+  ASSERT_EQ(xnn_status_success, xnn_invoke_runtime(runtime));
+  for (const auto& i : EnumerateIndices(output.extents())) {
+    EXPECT_FLOAT_EQ(output(i), 0.5f * filter_shape[1] + 1.0f)
+        << "i=" << index_to_string(i);
+  }
+}
+#endif  // XNNPACK_USE_YNNPACK
 
 TEST(FullyConnectedQD8F16QC2W, static_b) {
   TestStaticB<xnn_float16, qcint2, float>(/*convert_to=*/xnn_datatype_qdint8);
@@ -940,6 +1240,105 @@ TEST(FullyConnectedQD8F32QB4W_BF16, static_b) {
 TEST(FullyConnectedQD8F32QB4W_F16, static_b) {
   TestStaticB<float, qcint4, float, float, xnn_float16>(
       /*convert_to=*/xnn_datatype_qdint8, /*block_size=*/32);
+}
+
+TEST(FullyConnectedQD8F32QB4W_F16, zero_and_subnormal_scales) {
+  ASSERT_EQ(xnn_status_success, xnn_initialize(/*allocator=*/nullptr));
+
+  constexpr size_t kInputChannels = 64;
+  constexpr size_t kOutputChannels = 4;
+  constexpr size_t kBlockSize = 32;
+  constexpr size_t kNumBlocks = kInputChannels / kBlockSize;
+
+  // All weights set to signed +1 (0x11 per byte with zero_point=0).
+  std::vector<uint8_t> filter_data(kOutputChannels * kInputChannels / 2, 0x11);
+  // Per-(oc, block) FP16 scales covering zero, subnormals, and normal values:
+  // oc=0: [0.0, 0.0]
+  // oc=1: [0.0, 1.0]
+  // oc=2: [2^-24 (min subnormal), 0.0]
+  // oc=3: [max subnormal, 1.0]
+  const std::vector<uint16_t> fp16_scales = {
+      0x0000, 0x0000,
+      0x0000, 0x3C00,
+      0x0001, 0x0000,
+      0x03FF, 0x3C00,
+  };
+  ASSERT_EQ(fp16_scales.size(), kOutputChannels * kNumBlocks);
+  const std::vector<float> bias = {0.5f, -1.25f, 2.0f, -0.75f};
+
+  // Asymmetric input range exercises non-zero dynamic quantization zero_point.
+  std::vector<float> input(kInputChannels, 1.0f);
+  input[0] = -0.5f;
+  std::vector<float> output(kOutputChannels, 0.0f);
+
+  SubgraphTester tester(/*external_value_ids=*/2);
+  const size_t input_dims[2] = {1, kInputChannels};
+  const size_t filter_dims[2] = {kOutputChannels, kInputChannels};
+  const size_t bias_dims[1] = {kOutputChannels};
+  const size_t output_dims[2] = {1, kOutputChannels};
+
+  uint32_t input_id = XNN_INVALID_VALUE_ID;
+  uint32_t qd_input_id = XNN_INVALID_VALUE_ID;
+  uint32_t filter_id = XNN_INVALID_VALUE_ID;
+  uint32_t bias_id = XNN_INVALID_VALUE_ID;
+  uint32_t output_id = XNN_INVALID_VALUE_ID;
+  ASSERT_EQ(xnn_define_tensor_value(
+                tester.Subgraph(), xnn_datatype_fp32, 2, input_dims, nullptr,
+                /*external_id=*/0, XNN_VALUE_FLAG_EXTERNAL_INPUT, &input_id),
+            xnn_status_success);
+  ASSERT_EQ(xnn_define_dynamically_quantized_tensor_value(
+                tester.Subgraph(), xnn_datatype_qdint8, 2,
+                /*num_nonbatch_dims=*/1, input_dims, XNN_INVALID_VALUE_ID,
+                /*flags=*/0, &qd_input_id),
+            xnn_status_success);
+  ASSERT_EQ(xnn_define_unary(tester.Subgraph(), xnn_unary_convert, nullptr,
+                             input_id, qd_input_id, /*flags=*/0),
+            xnn_status_success);
+  ASSERT_EQ(xnn_define_blockwise_quantized_tensor_value_v2(
+                tester.Subgraph(), xnn_datatype_qbint4, /*zero_point=*/0,
+                fp16_scales.data(), 2, /*channel_dim=*/0, kBlockSize,
+                filter_dims, filter_data.data(), XNN_INVALID_VALUE_ID,
+                /*flags=*/0, xnn_datatype_fp16, &filter_id),
+            xnn_status_success);
+  ASSERT_EQ(xnn_define_tensor_value(
+                tester.Subgraph(), xnn_datatype_fp32, 1, bias_dims, bias.data(),
+                XNN_INVALID_VALUE_ID, /*flags=*/0, &bias_id),
+            xnn_status_success);
+  ASSERT_EQ(xnn_define_tensor_value(
+                tester.Subgraph(), xnn_datatype_fp32, 2, output_dims, nullptr,
+                /*external_id=*/1, XNN_VALUE_FLAG_EXTERNAL_OUTPUT, &output_id),
+            xnn_status_success);
+  ASSERT_EQ(xnn_define_fully_connected(
+                tester.Subgraph(), -std::numeric_limits<float>::infinity(),
+                std::numeric_limits<float>::infinity(), qd_input_id, filter_id,
+                bias_id, output_id, /*flags=*/0),
+            xnn_status_success);
+
+  xnn_status status = tester.CreateRuntime();
+  if (status == xnn_status_unsupported_hardware) {
+    GTEST_SKIP();
+  }
+  ASSERT_EQ(status, xnn_status_success);
+  tester.ReshapeRuntime()
+      .SetupExternalTensor(input.data(), input_id)
+      .SetupExternalTensor(output.data(), output_id)
+      .SetupRuntime()
+      .InvokeRuntime();
+
+  for (size_t oc = 0; oc < kOutputChannels; ++oc) {
+    float expected = bias[oc];
+    for (size_t b = 0; b < kNumBlocks; ++b) {
+      const float scale = xnn_float16_to_float(
+          xnn_float16_from_bits(fp16_scales[oc * kNumBlocks + b]));
+      float block_sum = 0.0f;
+      for (size_t i = 0; i < kBlockSize; ++i) {
+        block_sum += input[b * kBlockSize + i];
+      }
+      expected += block_sum * scale;
+    }
+    EXPECT_NEAR(output[oc], expected, 1e-2f + 2e-2f * std::abs(expected))
+        << "oc=" << oc;
+  }
 }
 // bf16 output only supports bf16-typed blockwise scales (there is no
 // qd8_bf16_qb4w_f16_scales create variant), so no _F16 counterpart here.

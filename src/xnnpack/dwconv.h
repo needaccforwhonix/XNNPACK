@@ -20,6 +20,38 @@
 extern "C" {
 #endif
 
+#if XNN_ARCH_ARM64 && XNN_ENABLE_ARM_SME && XNN_ENABLE_ARM_SME_ACLE
+XNN_INTERNAL size_t
+xnn_f32_dwconv_minmax_ukernel_9p1vc__sme_get_channel_tile(void);
+XNN_INTERNAL size_t
+xnn_f32_dwconv_minmax_ukernel_9p4xvc__sme_get_channel_tile(void);
+XNN_INTERNAL size_t
+xnn_f32_dwconv_minmax_ukernel_9p4xvc__sme_get_output_height_tile(void);
+XNN_INTERNAL void xnn_f32_dwconv_minmax_ukernel_9p4xvc__sme(
+    const void* input, const void* packed_weights, void* output,
+    size_t input_height_stride, size_t input_pixel_stride,
+    size_t output_height_stride, size_t output_pixel_stride,
+    size_t valid_input_rows, size_t valid_output_rows,
+    size_t input_padding_left, size_t input_padding_top, float padding_value,
+    float output_min, float output_max);
+#endif  // XNN_ARCH_ARM64 && XNN_ENABLE_ARM_SME && XNN_ENABLE_ARM_SME_ACLE
+
+#if XNN_ARCH_ARM64 && XNN_ENABLE_ARM_SME2 && XNN_ENABLE_ARM_SME_ACLE
+XNN_INTERNAL size_t
+xnn_f32_dwconv_minmax_ukernel_9p1vc__sme2_get_channel_tile(void);
+XNN_INTERNAL size_t
+xnn_f32_dwconv_minmax_ukernel_9p4xvc__sme2_get_channel_tile(void);
+XNN_INTERNAL size_t
+xnn_f32_dwconv_minmax_ukernel_9p4xvc__sme2_get_output_height_tile(void);
+XNN_INTERNAL void xnn_f32_dwconv_minmax_ukernel_9p4xvc__sme2(
+    const void* input, const void* packed_weights, void* output,
+    size_t input_height_stride, size_t input_pixel_stride,
+    size_t output_height_stride, size_t output_pixel_stride,
+    size_t valid_input_rows, size_t valid_output_rows,
+    size_t input_padding_left, size_t input_padding_top, float padding_value,
+    float output_min, float output_max);
+#endif  // XNN_ARCH_ARM64 && XNN_ENABLE_ARM_SME2 && XNN_ENABLE_ARM_SME_ACLE
+
 #define XNN_UKERNEL(arch_flags, fn_name, c_block, adj_c_block, cr, kr,         \
                     datatype, weights_type, params_type, init_fn)              \
   XNN_INTERNAL void fn_name(                                                   \
@@ -35,6 +67,16 @@ extern "C" {
 #include "src/qs8-qc8w-dwconv/qs8-qc8w-dwconv-minmax-fp32.inc"
 #include "src/qu8-dwconv/qu8-dwconv-minmax-fp32.inc"
 #include "src/qu8-dwconv/qu8-dwconv-minmax-rndnu.inc"
+#undef XNN_UKERNEL
+
+#define XNN_UKERNEL(arch_flags, fn_name, c_block, adj_c_block, cr, kr,         \
+                    datatype, weights_type, params_type, init_fn)              \
+  XNN_INTERNAL void fn_name(                                                   \
+      size_t channels, size_t output_width, const datatype** input,            \
+      const weights_type* weights, float* output, intptr_t input_stride,       \
+      size_t output_increment, size_t input_offset, size_t input_pixel_stride, \
+      const datatype* zero, const params_type* params);
+#include "src/bf16-f32-dwconv/bf16-f32-dwconv-minmax.inc"
 #undef XNN_UKERNEL
 
 #define DECLARE_F32_DWCONV2D_CHW_MINMAX_UKERNEL_FUNCTION(fn_name)  \

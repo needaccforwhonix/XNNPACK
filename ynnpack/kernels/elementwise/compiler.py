@@ -540,6 +540,12 @@ def tan(value):
 
 
 @intrinsic
+def pow(x, y):  # pylint: disable=redefined-builtin
+  (x, y) = promote_types(x, y)
+  return Op(x.ty, "pow", [x, y])
+
+
+@intrinsic
 def cast(ty, value):
   """Casts value to a given type."""
   # This is no-op.
@@ -1071,6 +1077,7 @@ class Target:
         "sin",
         "cos",
         "tan",
+        "pow",
     }
     self.infix_ops = {
         "add": "+",
@@ -1151,7 +1158,7 @@ class Target:
       return "simd::cast"
     elif op.name == "saturating_rounding_cast":
       return "simd::cast"
-    elif op.name == "min" or op.name == "max":
+    elif op.name in ("min", "max", "pow"):
       return f"simd::{op.name}"
     return op.name
 
@@ -1642,14 +1649,16 @@ class Target:
       if not b.is_const:
         continue
 
+      # Sub-byte elements are packed into bytes.
+      elem_size = b.ty.size // 8 if b.ty.size >= 8 else 1
       assert_body = ""
       if b.broadcast_mode == BroadcastMode.ALWAYS:
         assert_body = f"stride_{b.name}_n == 0"
       elif b.broadcast_mode == BroadcastMode.NONE:
-        assert_body = f"stride_{b.name}_n == {b.ty.size // 8}"
+        assert_body = f"stride_{b.name}_n == {elem_size}"
       else:
         assert_body = (
-            f"stride_{b.name}_n == 0 || stride_{b.name}_n == {b.ty.size // 8}"
+            f"stride_{b.name}_n == 0 || stride_{b.name}_n == {elem_size}"
         )
       self.result += f"{self.indent()}assert({assert_body} || n == 1);\n"
 

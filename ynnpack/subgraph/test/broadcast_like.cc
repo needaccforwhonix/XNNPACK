@@ -61,8 +61,10 @@ void TestImpl(T, size_t rank) {
   for (size_t input_rank = 0; input_rank <= rank; input_rank++) {
     for (std::pair<size_t, size_t> input_ranks :
          {std::make_pair(input_rank, rank), std::make_pair(rank, input_rank)}) {
-      std::vector<int32_t> axes(input_ranks.first);
-      std::iota(axes.begin(), axes.end(), 0);
+      // Broadcast all of the dimensions of the template, including those the
+      // input does not have.
+      std::vector<int32_t> axes(rank);
+      std::iota(axes.begin(), axes.end(), -static_cast<int32_t>(rank));
 
       // Define subgraph
       SubgraphBuilder subgraph(3);
@@ -124,5 +126,150 @@ INSTANTIATE_TEST_SUITE_P(
                                      ynn_type_fp32),
                      testing::Range(1, YNN_MAX_TENSOR_RANK)),
     test_param_to_string<BroadcastLike::ParamType>);
+
+TEST(BroadcastLike, static_input_dynamic_template_dot) {
+  const uint32_t a_id = 0;
+  const uint32_t out_id = 1;
+  uint32_t b_id = YNN_INVALID_VALUE_ID;
+  uint32_t a_broadcast_id = YNN_INVALID_VALUE_ID;
+  uint32_t b_broadcast_id = YNN_INVALID_VALUE_ID;
+  std::vector<float> b_data(2 * 4 * 8, 1.0f);
+
+  SubgraphBuilder subgraph(2);
+  subgraph.AddInput(ynn_type_fp32, 3, a_id)
+      .AddTensor(ynn_type_fp32, {2, 4, 8}, b_id, b_data.data())
+      .AddTensor(ynn_type_fp32, 3, a_broadcast_id)
+      .AddTensor(ynn_type_fp32, 3, b_broadcast_id)
+      .AddOutput(ynn_type_fp32, 3, out_id)
+      .AddBroadcastLike({0}, a_id, b_id, a_broadcast_id)
+      .AddBroadcastLike({0}, b_id, a_id, b_broadcast_id)
+      .AddDot(1, a_broadcast_id, b_broadcast_id, YNN_INVALID_VALUE_ID, out_id);
+
+  Runtime runtime(subgraph.GetSubgraph());
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+
+  std::vector<float> a_data(1 * 6 * 4, 2.0f);
+  std::vector<float> out_data(2 * 6 * 8, 0.0f);
+  runtime.ReshapeExternalTensor({1, 6, 4}, a_data.data(), a_id)
+      .ReshapeRuntime();
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+  ASSERT_EQ(runtime.GetExternalTensorShape(out_id),
+            (std::vector<size_t>{2, 6, 8}));
+  runtime.SetupExternalTensor(out_data.data(), out_id).InvokeRuntime();
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+
+  runtime.ReshapeExternalTensor({3, 6, 4}, a_data.data(), a_id);
+  ASSERT_EQ(runtime.ReshapeRuntime().Status(), ynn_status_invalid_parameter);
+}
+
+// Dimensions of the template that are not in the requested axes are not
+// broadcasted, even if the template has more dimensions than the input.
+TEST(BroadcastLike, noop_higher_rank_template) {
+  const uint32_t template_id = 0;
+  uint32_t input_id = YNN_INVALID_VALUE_ID;
+  std::vector<float> input_data(2 * 4 * 8, 1.0f);
+
+  SubgraphBuilder subgraph(1);
+  subgraph.AddInput(ynn_type_fp32, {0, 2, 1, 4}, template_id)
+      .AddTensor(ynn_type_fp32, {2, 4, 8}, input_id, input_data.data());
+
+  const int32_t axes[] = {0};
+  uint32_t output_id = YNN_INVALID_VALUE_ID;
+  ASSERT_EQ(ynn_define_broadcast_like(subgraph.GetSubgraph(), 1, axes, input_id,
+                                      template_id, &output_id, /*flags=*/0),
+            ynn_status_success);
+  EXPECT_EQ(output_id, input_id);
+}
+
+// If the output is already defined, it has the rank of the template, but only
+// the requested axes are broadcasted.
+TEST(BroadcastLike, defined_output_has_template_rank) {
+  const uint32_t input_id = 0;
+  const uint32_t template_id = 1;
+  const uint32_t output_id = 2;
+
+  SubgraphBuilder subgraph(3);
+  subgraph.AddInput(ynn_type_fp32, 1, input_id)
+      .AddInput(ynn_type_fp32, 3, template_id)
+      .AddOutput(ynn_type_fp32, 3, output_id)
+      .AddBroadcastLike({-1}, input_id, template_id, output_id);
+
+  Runtime runtime(subgraph.GetSubgraph());
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+
+  std::vector<float> input = {1.0f, 2.0f, 3.0f, 4.0f};
+  runtime.ReshapeExternalTensor({4}, input.data(), input_id)
+      .ReshapeExternalTensor({2, 3, 4}, nullptr, template_id)
+      .ReshapeRuntime();
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+  ASSERT_EQ(runtime.GetExternalTensorShape(output_id),
+            (std::vector<size_t>{1, 1, 4}));
+
+  std::vector<float> output(4);
+  runtime.SetupExternalTensor(output.data(), output_id).InvokeRuntime();
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+  EXPECT_THAT(output, testing::ElementsAreArray(input));
+}
+
+TEST(BroadcastLike, symbolic_extent_inequality) {
+  const uint32_t x_id = 0;
+  const uint32_t out_id = 1;
+  uint32_t stenciled_id = YNN_INVALID_VALUE_ID;
+  uint32_t pooled_id = YNN_INVALID_VALUE_ID;
+
+  SubgraphBuilder subgraph(2);
+  const uint32_t zero_id = subgraph.DefineScalar<float>(0.0f);
+  subgraph.AddInput(ynn_type_fp32, 1, x_id)
+      .AddOutput(ynn_type_fp32, 1, out_id)
+      .AddTensor(ynn_type_fp32, 2, stenciled_id)
+      .AddTensor(ynn_type_fp32, 1, pooled_id)
+      .AddStencilCopy({0}, {1}, {2}, {1}, {1}, x_id, YNN_INVALID_VALUE_ID,
+                      stenciled_id)
+      .AddReduce(ynn_reduce_sum, {1}, stenciled_id, zero_id, pooled_id);
+
+  const int32_t axes[] = {0};
+  uint32_t x_broadcast_id = YNN_INVALID_VALUE_ID;
+  ASSERT_EQ(ynn_define_broadcast_like(subgraph.GetSubgraph(), 1, axes, x_id,
+                                      pooled_id, &x_broadcast_id, /*flags=*/0),
+            ynn_status_success);
+  EXPECT_EQ(x_broadcast_id, x_id);
+
+  subgraph.AddBroadcastLike({0}, pooled_id, x_id, out_id);
+
+  Runtime runtime(subgraph.GetSubgraph());
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+
+  std::vector<float> x = {1.0f, 3.0f};
+  runtime.ReshapeExternalTensor({2}, x.data(), x_id).ReshapeRuntime();
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+  ASSERT_EQ(runtime.GetExternalTensorShape(out_id), (std::vector<size_t>{2}));
+
+  std::vector<float> out(2);
+  runtime.SetupExternalTensor(out.data(), out_id).InvokeRuntime();
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+  EXPECT_THAT(out, testing::ElementsAre(4.0f, 4.0f));
+
+  std::vector<float> x_invalid(3, 1.0f);
+  runtime.ReshapeExternalTensor({3}, x_invalid.data(), x_id);
+  EXPECT_EQ(runtime.ReshapeRuntime().Status(), ynn_status_invalid_parameter);
+}
+
+TEST(BroadcastLike, bad_static_shape) {
+  const uint32_t a_id = 0;
+  const uint32_t b_id = 1;
+  const uint32_t x_id = 2;
+  SubgraphBuilder subgraph(3);
+  subgraph.AddInput(ynn_type_fp32, {10, 20}, a_id)
+      .AddInput(ynn_type_fp32, {5, 20}, b_id)
+      .AddOutput(ynn_type_fp32, 2, x_id)
+      .AddBroadcastLike({0}, a_id, b_id, x_id);
+
+  Runtime runtime(subgraph.GetSubgraph());
+  ASSERT_EQ(runtime.Status(), ynn_status_success);
+
+  runtime.ReshapeExternalTensor({10, 20}, nullptr, a_id)
+      .ReshapeExternalTensor({5, 20}, nullptr, b_id);
+  EXPECT_EQ(runtime.ReshapeRuntime().Status(), ynn_status_invalid_parameter);
+}
 
 }  // namespace ynn

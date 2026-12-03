@@ -46,6 +46,17 @@ cc_library(
 )
 
 cc_test(
+    name = "slinky",
+    srcs = ["slinky.cc"],
+    linkopts = ynn_binary_linkopts(),
+    malloc = ynn_binary_malloc(),
+    deps = [
+        "//ynnpack/subgraph",
+        "@slinky//slinky/runtime",
+    ] + ynn_test_deps(),
+)
+
+cc_test(
     name = "slinky_thread_pool",
     srcs = ["slinky_thread_pool.cc"],
     linkopts = ynn_binary_linkopts(),
@@ -142,6 +153,16 @@ cc_test(
 )
 
 cc_test(
+    name = "ragged_dot",
+    srcs = ["ragged_dot.cc"],
+    linkopts = ynn_binary_linkopts(),
+    malloc = ynn_binary_malloc(),
+    shard_count = 18,
+    tags = ["nowasm"],  # b/525770952
+    deps = TEST_DEPS,
+)
+
+cc_test(
     name = "dot_scheduling",
     srcs = ["dot_scheduling.cc"],
     linkopts = ynn_binary_linkopts(),
@@ -172,6 +193,7 @@ cc_test(
     linkopts = ynn_binary_linkopts(),
     malloc = ynn_binary_malloc(),
     deps = TEST_DEPS + [
+        "//ynnpack/kernels/binary",
         "//ynnpack/kernels/dequantize_dot",
         "//ynnpack/kernels/ternary",
         "//ynnpack/subgraph",
@@ -230,6 +252,7 @@ cc_test(
     "gather",
     "get_tensor_shape",
     "iota",
+    "multiply_reduce",
     "reduce",
     "reduce_dot",
     "runtime",
@@ -397,5 +420,18 @@ cc_test(
         "//ynnpack/base",
         "//ynnpack/base/test:tensor",
         "//ynnpack/base/test:util",
+    ] + ynn_benchmark_deps(),
+)
+
+cc_test(
+    name = "multiply_reduce_bench",
+    srcs = ["multiply_reduce_bench.cc"],
+    args = ["--benchmark_min_time=1x"],
+    linkopts = ynn_binary_linkopts(),
+    malloc = ynn_binary_malloc(),
+    deps = [
+        ":scheduler",
+        "//ynnpack",
+        "//ynnpack/base",
     ] + ynn_benchmark_deps(),
 )

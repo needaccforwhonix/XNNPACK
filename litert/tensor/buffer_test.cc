@@ -166,6 +166,41 @@ TEST(OwningCpuBuffer, AlignedAllocationIsAligned) {
               Each(Pointer(ResultOf(&OwningCpuBuffer::IsAligned, Eq(true)))));
 }
 
+TEST(OwningCpuBuffer, LargeMmapAllocationIsAlignedAndWritable) {
+  constexpr size_t kLargeBytes =
+      OwningCpuBuffer::kMmapAllocationThresholdBytes + 137;
+  OwningCpuBuffer::CustomAllocPtr raw =
+      OwningCpuBuffer::AlignedAlloc(kLargeBytes);
+  ASSERT_THAT(raw, NotNull());
+  EXPECT_TRUE(OwningCpuBuffer::IsAligned(raw.get()));
+  raw.get()[0] = std::byte{0x5A};
+  raw.get()[kLargeBytes - 1] = std::byte{0xA5};
+  LRT_TENSOR_ASSERT_OK_AND_ASSIGN(
+      std::shared_ptr<OwningCpuBuffer> buffer,
+      OwningCpuBuffer::Own(std::move(raw), kLargeBytes));
+  ASSERT_THAT(buffer, NotNull());
+  EXPECT_EQ(buffer->size(), kLargeBytes);
+  EXPECT_EQ(buffer->data()[0], std::byte{0x5A});
+  EXPECT_EQ(buffer->data()[kLargeBytes - 1], std::byte{0xA5});
+}
+
+TEST(OwningCpuBuffer, AllocationsAroundMmapThresholdAreAlignedAndWritable) {
+  for (const size_t bytes : {OwningCpuBuffer::kMmapAllocationThresholdBytes - 1,
+                             OwningCpuBuffer::kMmapAllocationThresholdBytes}) {
+    OwningCpuBuffer::CustomAllocPtr raw = OwningCpuBuffer::AlignedAlloc(bytes);
+    ASSERT_THAT(raw, NotNull()) << bytes;
+    EXPECT_TRUE(OwningCpuBuffer::IsAligned(raw.get())) << bytes;
+    raw.get()[0] = std::byte{0x5A};
+    raw.get()[bytes - 1] = std::byte{0xA5};
+    EXPECT_EQ(raw.get()[0], std::byte{0x5A}) << bytes;
+    EXPECT_EQ(raw.get()[bytes - 1], std::byte{0xA5}) << bytes;
+  }
+}
+
+TEST(OwningCpuBuffer, AlignedFreeIgnoresNull) {
+  OwningCpuBuffer::AlignedFree(nullptr);
+}
+
 TEST(OwningCpuBuffer, TransferOwnershipFromRawData) {
   const int32_t reference_data[] = {1, 2, 3, 4, 5};
   OwningCpuBuffer::CustomAllocPtr data =
@@ -424,6 +459,15 @@ TEST(ByteSizeTest, IsReachableThroughTheBaseInterface) {
 TEST(ByteSizeTest, AnEmptyBufferReportsZero) {
   const SpanCpuBuffer buffer;
   EXPECT_THAT(buffer.ByteSize(), IsOkAndHolds(size_t{0}));
+}
+
+TEST(ByteSizeTest, AllocateShapeExceedingInt32MaxDoesNotOverflow) {
+  // 65536 * 32768 = 2,147,483,648 elements (> INT32_MAX = 2,147,483,647),
+  // packed at 2 bits/element = 512 MiB.
+  const std::shared_ptr<OwningCpuBuffer> buffer =
+      OwningCpuBuffer::Allocate<Type::kI2>({65536, 32768});
+  ASSERT_THAT(buffer, NotNull());
+  EXPECT_THAT(buffer->ByteSize(), IsOkAndHolds(size_t{512} * 1024 * 1024));
 }
 
 }  // namespace

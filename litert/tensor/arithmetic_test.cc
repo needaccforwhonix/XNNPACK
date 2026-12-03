@@ -16,14 +16,15 @@ limitations under the License.
 #include "litert/tensor/arithmetic.h"
 
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include "absl/status/status.h"
 #include "absl/strings/string_view.h"
-#include "absl/types/optional.h"
 #include "litert/tensor/arithmetic_graph.h"
 #include "litert/tensor/buffer.h"
 #include "litert/tensor/datatypes.h"
@@ -147,8 +148,8 @@ void IsAUnaryElementwiseOp(absl::string_view op_name, TensorHandle in,
 
 void IsABinaryElementwiseOp(absl::string_view op_name, TensorHandle in_1,
                             TensorHandle in_2, TensorHandle out,
-                            absl::optional<Type>
-                              expected_output_type = absl::nullopt) {
+                            std::optional<Type>
+                              expected_output_type = std::nullopt) {
   ASSERT_THAT(in_1, IsValidTensor());
   ASSERT_THAT(in_2, IsValidTensor());
   ASSERT_THAT(out, IsValidTensor());
@@ -201,6 +202,29 @@ TEST(ArithmeticTest, Relu6Works) {
 TEST(ArithmeticTest, LeakyReluWorks) {
   Tensor a({.type = Type::kFP32, .shape = {3, 3}});
   ASSERT_NO_FATAL_FAILURE(IsAUnaryElementwiseOp("LeakyRelu", a, LeakyRelu(a)));
+}
+
+TEST(ArithmeticTest, ClampWorks) {
+  Tensor a({.type = Type::kFP32, .shape = {3, 3}});
+  Tensor out = Clamp(a, -2.0f, 3.0f);
+  ASSERT_NO_FATAL_FAILURE(IsAUnaryElementwiseOp("Clamp", a, out));
+  LRT_TENSOR_ASSERT_OK_AND_ASSIGN(std::shared_ptr op, GetProducer(out));
+  ASSERT_NE(op, nullptr);
+  LRT_TENSOR_ASSERT_OK_AND_ASSIGN(graph::ClampOperation & clamp,
+                                  op->As<graph::ClampOperation>());
+  EXPECT_EQ(clamp.min, -2.0f);
+  EXPECT_EQ(clamp.max, 3.0f);
+}
+
+TEST(ArithmeticTest, ClampRejectsInvertedRange) {
+  Tensor a({.type = Type::kFP32, .shape = {3, 3}});
+  Tensor out = Clamp(a, 1.0f, -1.0f);
+  EXPECT_EQ(GetStatus(out.GetRaw()).code(), absl::StatusCode::kInvalidArgument);
+  constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
+  EXPECT_EQ(GetStatus(Clamp(a, kNaN, 1.0f).GetRaw()).code(),
+            absl::StatusCode::kInvalidArgument);
+  EXPECT_EQ(GetStatus(Clamp(a, -1.0f, kNaN).GetRaw()).code(),
+            absl::StatusCode::kInvalidArgument);
 }
 
 TEST(ArithmeticTest, EluWorks) {
@@ -753,7 +777,7 @@ TEST(ArithmeticTest, EmbeddingLookupWithVectorWorks) {
 TEST(ArithmeticTest, DynamicUpdateSliceWorks) {
   auto quantization = std::make_shared<PerChannelAffineQuantization>();
   quantization->scales = {0.5f};
-  quantization->zero_points = {0};
+  quantization->zero_points = ZeroPoints::Int({0});
   Tensor operand(
       {.type = Type::kI8, .shape = {10, 10}, .quantization = quantization});
   Tensor update(
@@ -1117,6 +1141,11 @@ TEST(OperationCastTest, Div) {
 TEST(OperationCastTest, LeakyRelu) {
   Tensor a({.type = Type::kFP32, .shape = {2, 4}});
   VerifyOperationRTTI<graph::LeakyReluOperation>(LeakyRelu(a, 0.1f));
+}
+
+TEST(OperationCastTest, Clamp) {
+  Tensor a({.type = Type::kFP32, .shape = {2, 4}});
+  VerifyOperationRTTI<graph::ClampOperation>(Clamp(a, -1.0f, 1.0f));
 }
 
 TEST(OperationCastTest, Softmax) {

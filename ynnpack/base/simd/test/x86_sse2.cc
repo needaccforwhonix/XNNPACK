@@ -148,6 +148,7 @@ TEST_ALL(x86_sse2, s16, 8);
 TEST_ALL(x86_sse2, s32, 4);
 
 TEST_CAST(x86_sse2, f32, bf16x8);
+TEST_CAST(x86_sse2, f16, f8_e5m2x16);
 TEST_CAST(x86_sse2, s32, u8x16);
 TEST_CAST(x86_sse2, s32, s8x16);
 TEST_CAST(x86_sse2, f32, s32x4);
@@ -166,9 +167,9 @@ TEST_UNARY(x86_sse2, exp, f32, 4, std::exp, 1);
 TEST_UNARY(x86_sse2, exp, f64, 2, std::exp, 1);
 TEST_UNARY(x86_sse2, expm1, f32, 4, std::expm1, 2);
 TEST_UNARY(x86_sse2, expm1, f64, 2, std::expm1, 2);
-TEST_UNARY(x86_sse2, log, f32, 4, std::log, 2);
+TEST_UNARY(x86_sse2, log, f32, 4, std::log, 1);
 TEST_UNARY(x86_sse2, log, f64, 2, std::log, 2);
-TEST_UNARY(x86_sse2, log1p, f32, 4, std::log1p, 3);
+TEST_UNARY(x86_sse2, log1p, f32, 4, std::log1p, 2);
 TEST_UNARY(x86_sse2, log1p, f64, 2, std::log1p, 3);
 TEST_UNARY(x86_sse2, erf, f32, 4, std::erf, 2);
 TEST_UNARY(x86_sse2, erf, f64, 2, std::erf, 3);
@@ -181,6 +182,9 @@ TEST_UNARY(x86_sse2, cos, f64, 2, std::cos, 2);
 
 TEST_UNARY(x86_sse2, approx_erf, f32, 4, std::erf, 5);
 TEST_UNARY(x86_sse2, approx_tanh, f32, 4, std::tanh, 5);
+
+TEST_BINARY(x86_sse2, pow, f32, 4, std::pow, 2);
+TEST_BINARY(x86_sse2, pow, f64, 2, std::pow, 2);
 
 }  // namespace simd
 }  // namespace ynn
